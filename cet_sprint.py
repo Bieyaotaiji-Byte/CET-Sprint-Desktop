@@ -117,6 +117,7 @@ def run():
     demo=QPushButton('导入演示词');local=QPushButton('导入本地文件')
     toolbar.addWidget(demo);toolbar.addWidget(local)
     progress=label('','sub');box.addWidget(progress)
+    feedback=label('','importFeedback');feedback.hide();box.addWidget(feedback)
     card=QFrame();card.setObjectName('card');box.addWidget(card,1)
     card_shell=QVBoxLayout(card);card_shell.setContentsMargins(0,0,0,0)
     scroller=QScrollArea(card);scroller.setObjectName('cardScroll')
@@ -156,18 +157,26 @@ def run():
         if state['shown'] and state['card']:
             state['last']=state['card']['id']
             db.rate(state['last'],k,int(time.time()));refresh()
+    def import_result(counts):
+        n,u,d,b=counts
+        msg=f'新增 {n}，补全 {u}，重复 {d}，无效 {b}。'
+        if misses.isChecked():
+            msg+='退出错词复盘即可查看新导入的词。'
+        feedback.setText(msg);feedback.show()
+        refresh()
     def load_local():
         p,_=QFileDialog.getOpenFileName(win,'导入本地词表','', '词表 (*.tsv *.csv)')
         if not p:return
         try:
             f=Path(p)
             if f.stat().st_size>16*1024*1024: raise ValueError('请选择不超过 16 MB 的分批词表。')
-            n,u,d,b=db.ingest(f.read_text(encoding='utf-8-sig'))
-            refresh();QMessageBox.information(win,'导入结果',f'新增 {n}，补全 {u}，重复 {d}，无效 {b}。')
-        except (OSError,UnicodeError,ValueError,csv.Error) as e:
+            import_result(db.ingest(f.read_text(encoding='utf-8-sig')))
+        except UnicodeDecodeError:
+            QMessageBox.warning(win,'未导入','未识别词表编码。请另存为 UTF-8 CSV 或 TSV 后重试。')
+        except (OSError,ValueError,csv.Error) as e:
             QMessageBox.warning(win,'未导入',str(e))
     level.currentTextChanged.connect(refresh);misses.toggled.connect(refresh)
-    demo.clicked.connect(lambda: (db.ingest(DEMO),refresh()))
+    demo.clicked.connect(lambda: import_result(db.ingest(DEMO)))
     local.clicked.connect(load_local);reveal.clicked.connect(show_answer)
     for i,(k,b) in enumerate(buttons.items(),1):
         b.clicked.connect(lambda _checked=False,r=k:save(r))
@@ -211,6 +220,18 @@ def run():
         scroll=win.findChild(QWidget,'cardScroll')
         assert scroll is not None and scroll.verticalScrollBar().maximum()>0, 'Long gloss must be scrollable'
         assert reveal.geometry().bottom()<win.height() and buttons['easy'].geometry().bottom()<win.height()
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        with TemporaryDirectory() as folder:
+            wrong_file=Path(folder)/'bad.csv'
+            wrong_file.write_bytes('level,word,gloss_line\nCET4,clear,清楚\n'.encode('gbk'))
+            with patch.object(QFileDialog,'getOpenFileName',return_value=(str(wrong_file),'')), patch.object(QMessageBox,'warning') as warning:
+                local.click()
+                assert warning.called and '请另存为 UTF-8' in warning.call_args.args[2], 'encoding message must be actionable'
+        misses.setChecked(True);demo.click();app.processEvents()
+        feedback=win.findChild(QLabel,'importFeedback')
+        assert feedback is not None and '退出错词复盘' in feedback.text(), 'demo import must tell user how to see newly imported items'
+        print('Qt offline GUI smoke: encoding guidance and demo import feedback PASS')
         print('Qt offline GUI smoke: keyboard focus and long gloss at 610×520 PASS')
         print('Qt offline GUI smoke: import → reveal → wrong-review → recover PASS')
         QTimer.singleShot(20,app.quit)
