@@ -81,7 +81,7 @@ def run():
     from PySide6.QtCore import Qt,QStandardPaths
     from PySide6.QtGui import QKeySequence,QShortcut
     from PySide6.QtWidgets import (QApplication,QWidget,QVBoxLayout,QHBoxLayout,QPushButton,
-        QLabel,QComboBox,QCheckBox,QFileDialog,QMessageBox,QFrame)
+        QLabel,QComboBox,QCheckBox,QFileDialog,QMessageBox,QFrame,QScrollArea)
     import sys
 
     app=QApplication(sys.argv)
@@ -99,7 +99,7 @@ def run():
       QLabel#word {font-size:48px;font-weight:700;color:#153B30}
       QLabel#sub {color:#4B655C}
       QFrame#card {background:#FFFCF4;border:1px solid #C6D1C5;border-radius:18px}
-      QFrame#card QLabel {background:transparent}
+      QFrame#card QLabel, QScrollArea#cardScroll, QWidget#cardInner {background:transparent;border:none}
       QPushButton,QComboBox {padding:8px 12px;border:1px solid #9FB2A4;border-radius:8px;background:#FFFCF4}
       QPushButton:focus,QComboBox:focus,QCheckBox:focus {border:2px solid #15785E}
       QPushButton#primary {background:#1C5947;color:#fff;font-weight:600}
@@ -117,10 +117,18 @@ def run():
     demo=QPushButton('导入演示词');local=QPushButton('导入本地文件')
     toolbar.addWidget(demo);toolbar.addWidget(local)
     progress=label('','sub');box.addWidget(progress)
-    card=QFrame();card.setObjectName('card');content=QVBoxLayout(card);content.setContentsMargins(28,20,28,20);box.addWidget(card,1)
+    card=QFrame();card.setObjectName('card');box.addWidget(card,1)
+    card_shell=QVBoxLayout(card);card_shell.setContentsMargins(0,0,0,0)
+    scroller=QScrollArea(card);scroller.setObjectName('cardScroll')
+    scroller.setWidgetResizable(True);scroller.setFrameShape(QFrame.Shape.NoFrame)
+    scroller.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    card_shell.addWidget(scroller)
+    card_inner=QWidget();card_inner.setObjectName('cardInner');scroller.setWidget(card_inner)
+    content=QVBoxLayout(card_inner);content.setContentsMargins(28,20,28,20)
     word=label('','word');info=label('','sub');body=label('');source=label('','sub')
     for w in (word,info,body,source): content.addWidget(w)
-    reveal=QPushButton('揭晓释义  ·  空格');reveal.setObjectName('primary')
+    reveal=QPushButton('揭晓释义');reveal.setObjectName('primary')
+    reveal.setToolTip('Tab 移到此按钮后，按空格揭晓释义。')
     box.addWidget(reveal)
     feet=QHBoxLayout();box.addLayout(feet)
     buttons={k:QPushButton(t) for k,t in zip(RATINGS,('1 忘了','2 困难','3 记得','4 熟练'))}
@@ -135,7 +143,7 @@ def run():
         word.setText(c['word'] if c else '暂无待学词卡')
         info.setText(c['ipa'] if c else '可以切换等级，或导入一份词表。')
         body.setText('先回忆，再揭晓。' if c else '')
-        source.clear();reveal.setEnabled(c is not None)
+        source.clear();scroller.verticalScrollBar().setValue(0);reveal.setEnabled(c is not None)
         for b in buttons.values(): b.setEnabled(False)
     def show_answer():
         c=state['card']
@@ -164,7 +172,7 @@ def run():
     for i,(k,b) in enumerate(buttons.items(),1):
         b.clicked.connect(lambda _checked=False,r=k:save(r))
         QShortcut(QKeySequence(str(i)),win,activated=lambda r=k:save(r))
-    QShortcut(QKeySequence('Space'),win,activated=show_answer)
+    # Native button/checkbox handling keeps Space with the focused control.
     refresh();win.show()
     if '--smoke-test' in sys.argv:
         from PySide6.QtCore import QTimer
@@ -180,6 +188,30 @@ def run():
         assert word.text() == 'meticulous'
         reveal.click(); buttons['good'].click()
         assert word.text() == '暂无待学词卡' and db.log_count() == 2
+        from PySide6.QtTest import QTest
+        misses.setChecked(False)
+        misses.setFocus(); app.processEvents()
+        QTest.keyClick(misses,Qt.Key.Key_Space)
+        assert misses.isChecked(), 'Space must toggle the focused checkbox'
+        misses.setChecked(False)
+        demo.setFocus(); app.processEvents()
+        QTest.keyClick(demo,Qt.Key.Key_Space)
+        assert not state['shown'], 'Space on the demo button must not reveal the card'
+        reveal.setFocus(); app.processEvents()
+        QTest.keyClick(reveal,Qt.Key.Key_Space)
+        assert state['shown'], 'Space activates the focused Reveal button'
+        level.setCurrentText('CET4')
+        db.ingest('level,word,gloss_line\nCET4,extensive,'+'这是一条用于验证小窗口滚动时内容可见的独立测试释义。'*70+'\n')
+        for c in db.cards('CET4',int(time.time())):
+            if c['word']!='extensive':
+                db.rate(c['id'],'easy',int(time.time()))
+        refresh()
+        win.resize(610,520);app.processEvents()
+        reveal.click();app.processEvents()
+        scroll=win.findChild(QWidget,'cardScroll')
+        assert scroll is not None and scroll.verticalScrollBar().maximum()>0, 'Long gloss must be scrollable'
+        assert reveal.geometry().bottom()<win.height() and buttons['easy'].geometry().bottom()<win.height()
+        print('Qt offline GUI smoke: keyboard focus and long gloss at 610×520 PASS')
         print('Qt offline GUI smoke: import → reveal → wrong-review → recover PASS')
         QTimer.singleShot(20,app.quit)
     try:return app.exec()
