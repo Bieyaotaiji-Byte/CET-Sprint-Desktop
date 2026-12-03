@@ -39,8 +39,12 @@ class Store:
         data=data.lstrip('\ufeff')
         first=data.splitlines()[0] if data.splitlines() else ''
         rows=csv.DictReader(io.StringIO(data),delimiter='\t' if '\t' in first else ',')
-        if not rows.fieldnames or not {'level','word'} <= set(rows.fieldnames):
+        headers=[name.strip() for name in (rows.fieldnames or [])]
+        if not {'level','word'} <= set(headers):
             raise ValueError('表格需要 level 和 word 两列；支持 UTF-8 TSV / CSV。')
+        if len(headers) != len(set(headers)):
+            raise ValueError('词表含同名列，请检查表头。')
+        rows.fieldnames=headers
         new=up=dupe=bad=0
         def val(row,k): return (row.get(k) or '').strip()
         with self.conn:
@@ -51,12 +55,19 @@ class Store:
                     bad+=1;continue
                 norm=word.replace('’',"'").casefold()
                 ipa=val(row,'ipa')[:180];gloss=(val(row,'gloss_line') or val(row,'gloss'))[:2000];source=val(row,'source')[:250];page=int(raw_page) if raw_page else None
-                old=self.conn.execute('SELECT id,gloss FROM cards WHERE level=? AND norm=?',(level,norm)).fetchone()
+                old=self.conn.execute('SELECT id,gloss,ipa,source,page FROM cards WHERE level=? AND norm=?',(level,norm)).fetchone()
                 if old is None:
                     self.conn.execute('INSERT INTO cards(level,word,norm,ipa,gloss,source,page) VALUES(?,?,?,?,?,?,?)',(level,word,norm,ipa,gloss,source,page))
                     new+=1
                 elif not old['gloss'] and gloss:
-                    self.conn.execute('UPDATE cards SET ipa=?,gloss=?,source=?,page=? WHERE id=?',(ipa,gloss,source,page,old['id']))
+                    # A gloss-only import must not erase or silently relabel source metadata.
+                    saved_source,saved_page=old['source'],old['page']
+                    if not saved_source and saved_page is None:
+                        saved_source,saved_page=source,page
+                    elif saved_source and saved_source==source and saved_page is None:
+                        saved_page=page
+                    self.conn.execute('UPDATE cards SET ipa=?,gloss=?,source=?,page=? WHERE id=?',
+                                      (old['ipa'] or ipa,gloss,saved_source,saved_page,old['id']))
                     up+=1
                 else: dupe+=1
         return new,up,dupe,bad
