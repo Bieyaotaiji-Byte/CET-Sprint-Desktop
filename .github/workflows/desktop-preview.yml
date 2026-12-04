@@ -50,7 +50,7 @@ jobs:
           esac
           cmp demo_listening.json "$bundled/demo_listening.json"
           cmp demo_listening.ogg "$bundled/demo_listening.ogg"
-          python -c 'import subprocess,sys; from pathlib import Path; subprocess.run([str(Path(sys.argv[1]).resolve()), "--smoke-test"], check=True, timeout=60)' "$exe"
+          python -c 'import subprocess,sys,tempfile; from pathlib import Path; exe=str(Path(sys.argv[1]).resolve()); subprocess.run([exe, "--smoke-test"], check=True, timeout=60); tmp=tempfile.TemporaryDirectory(); subprocess.run([exe, "--smoke-test-listening"], cwd=tmp.name, check=True, timeout=60); tmp.cleanup()' "$exe"
       - name: Build portable archive
         shell: bash
         run: |

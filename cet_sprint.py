@@ -89,11 +89,14 @@ class Store:
         return self.conn.execute('SELECT COUNT(*) FROM reviews').fetchone()[0]
 
 def run():
+    import sys
+    if '--smoke-test-listening' in sys.argv:
+        from cet_listening import smoke_test_listening
+        return smoke_test_listening()
     from PySide6.QtCore import Qt,QStandardPaths
     from PySide6.QtGui import QKeySequence,QShortcut
     from PySide6.QtWidgets import (QApplication,QWidget,QVBoxLayout,QHBoxLayout,QPushButton,
         QLabel,QComboBox,QCheckBox,QFileDialog,QMessageBox,QFrame,QScrollArea)
-    import sys
 
     app=QApplication(sys.argv)
     app.setApplicationName('CET Sprint')
