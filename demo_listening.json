@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "kind": "original",
+  "title": "Library repair café · 原创六级风格短文",
+  "audio": "demo_listening.ogg",
+  "transcript": "Last spring, our university library started a repair cafe. The first plan was to reduce waste, but the librarians soon noticed that many visitors came to learn rather than to save money. At first, the volunteers fixed broken items while their owners waited. Now, whenever possible, they ask owners to try the repair themselves. For example, an engineering student might show someone how to replace a loose button, and then let the owner finish the job. To keep the event manageable, the library accepts only small items and asks visitors to book a free time slot. It does not repair phones or laptops. The next challenge is not attracting more visitors. It is finding enough volunteers who can explain simple steps clearly.",
+  "questions": [
+    {"prompt":"What did the librarians notice about many visitors?", "choices":["They wanted to learn repair skills.","They preferred to buy new items.","They mainly wanted to save money.","They usually brought phones."],"correct":0,"explanation":"原文 learn rather than to save money，注意 rather than 后的干扰信息。"},
+    {"prompt":"How did the volunteers change their approach?", "choices":["They began charging for lessons.","They asked owners to take part in repairs.","They accepted larger objects.","They repaired more items for absent owners."],"correct":1,"explanation":"由 volunteers fixed... while owners waited，变为 ask owners to try the repair themselves。"},
+    {"prompt":"What is the library's next challenge?", "choices":["Finding a larger building.","Recruiting more visitors.","Repairing laptops safely.","Finding volunteers who explain well."],"correct":3,"explanation":"结尾把 attracting more visitors 排除，重点是 volunteers who can explain simple steps clearly。"}
+  ]
+}

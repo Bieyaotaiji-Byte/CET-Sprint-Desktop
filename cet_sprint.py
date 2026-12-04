@@ -39,8 +39,12 @@ class Store:
         data=data.lstrip('\ufeff')
         first=data.splitlines()[0] if data.splitlines() else ''
         rows=csv.DictReader(io.StringIO(data),delimiter='\t' if '\t' in first else ',')
-        if not rows.fieldnames or not {'level','word'} <= set(rows.fieldnames):
+        headers=[name.strip() for name in (rows.fieldnames or [])]
+        if not {'level','word'} <= set(headers):
             raise ValueError('表格需要 level 和 word 两列；支持 UTF-8 TSV / CSV。')
+        if len(headers) != len(set(headers)):
+            raise ValueError('词表含同名列，请检查表头。')
+        rows.fieldnames=headers
         new=up=dupe=bad=0
         def val(row,k): return (row.get(k) or '').strip()
         with self.conn:
@@ -51,12 +55,19 @@ class Store:
                     bad+=1;continue
                 norm=word.replace('’',"'").casefold()
                 ipa=val(row,'ipa')[:180];gloss=(val(row,'gloss_line') or val(row,'gloss'))[:2000];source=val(row,'source')[:250];page=int(raw_page) if raw_page else None
-                old=self.conn.execute('SELECT id,gloss FROM cards WHERE level=? AND norm=?',(level,norm)).fetchone()
+                old=self.conn.execute('SELECT id,gloss,ipa,source,page FROM cards WHERE level=? AND norm=?',(level,norm)).fetchone()
                 if old is None:
                     self.conn.execute('INSERT INTO cards(level,word,norm,ipa,gloss,source,page) VALUES(?,?,?,?,?,?,?)',(level,word,norm,ipa,gloss,source,page))
                     new+=1
                 elif not old['gloss'] and gloss:
-                    self.conn.execute('UPDATE cards SET ipa=?,gloss=?,source=?,page=? WHERE id=?',(ipa,gloss,source,page,old['id']))
+                    # A gloss-only import must not erase or silently relabel source metadata.
+                    saved_source,saved_page=old['source'],old['page']
+                    if not saved_source and saved_page is None:
+                        saved_source,saved_page=source,page
+                    elif saved_source and saved_source==source and saved_page is None:
+                        saved_page=page
+                    self.conn.execute('UPDATE cards SET ipa=?,gloss=?,source=?,page=? WHERE id=?',
+                                      (old['ipa'] or ipa,gloss,saved_source,saved_page,old['id']))
                     up+=1
                 else: dupe+=1
         return new,up,dupe,bad
@@ -81,7 +92,7 @@ def run():
     from PySide6.QtCore import Qt,QStandardPaths
     from PySide6.QtGui import QKeySequence,QShortcut
     from PySide6.QtWidgets import (QApplication,QWidget,QVBoxLayout,QHBoxLayout,QPushButton,
-        QLabel,QComboBox,QCheckBox,QFileDialog,QMessageBox,QFrame)
+        QLabel,QComboBox,QCheckBox,QFileDialog,QMessageBox,QFrame,QScrollArea)
     import sys
 
     app=QApplication(sys.argv)
@@ -89,6 +100,7 @@ def run():
     data_dir=Path(QStandardPaths.writableLocation(QStandardPaths.AppDataLocation))
     data_dir.mkdir(parents=True,exist_ok=True)
     db=Store(data_dir/'study.sqlite3')
+    from cet_listening import show_listening
     win=QWidget()
     win.setWindowTitle('四六级冲刺 · 本地学习桌面')
     win.resize(960,680)
@@ -99,7 +111,7 @@ def run():
       QLabel#word {font-size:48px;font-weight:700;color:#153B30}
       QLabel#sub {color:#4B655C}
       QFrame#card {background:#FFFCF4;border:1px solid #C6D1C5;border-radius:18px}
-      QFrame#card QLabel {background:transparent}
+      QFrame#card QLabel, QScrollArea#cardScroll, QWidget#cardInner {background:transparent;border:none}
       QPushButton,QComboBox {padding:8px 12px;border:1px solid #9FB2A4;border-radius:8px;background:#FFFCF4}
       QPushButton:focus,QComboBox:focus,QCheckBox:focus {border:2px solid #15785E}
       QPushButton#primary {background:#1C5947;color:#fff;font-weight:600}
@@ -114,13 +126,25 @@ def run():
     level=QComboBox();level.addItems(['CET6','CET4']);toolbar.addWidget(level)
     misses=QCheckBox('错词复盘');toolbar.addWidget(misses)
     toolbar.addStretch(1)
+    listening=QPushButton('六级听力精练')
+    listening.clicked.connect(lambda:show_listening(win,data_dir/'listening.sqlite3').exec())
+    toolbar.addWidget(listening)
     demo=QPushButton('导入演示词');local=QPushButton('导入本地文件')
     toolbar.addWidget(demo);toolbar.addWidget(local)
     progress=label('','sub');box.addWidget(progress)
-    card=QFrame();card.setObjectName('card');content=QVBoxLayout(card);content.setContentsMargins(28,20,28,20);box.addWidget(card,1)
+    feedback=label('','importFeedback');feedback.hide();box.addWidget(feedback)
+    card=QFrame();card.setObjectName('card');box.addWidget(card,1)
+    card_shell=QVBoxLayout(card);card_shell.setContentsMargins(0,0,0,0)
+    scroller=QScrollArea(card);scroller.setObjectName('cardScroll')
+    scroller.setWidgetResizable(True);scroller.setFrameShape(QFrame.Shape.NoFrame)
+    scroller.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    card_shell.addWidget(scroller)
+    card_inner=QWidget();card_inner.setObjectName('cardInner');scroller.setWidget(card_inner)
+    content=QVBoxLayout(card_inner);content.setContentsMargins(28,20,28,20)
     word=label('','word');info=label('','sub');body=label('');source=label('','sub')
     for w in (word,info,body,source): content.addWidget(w)
-    reveal=QPushButton('揭晓释义  ·  空格');reveal.setObjectName('primary')
+    reveal=QPushButton('揭晓释义');reveal.setObjectName('primary')
+    reveal.setToolTip('Tab 移到此按钮后，按空格揭晓释义。')
     box.addWidget(reveal)
     feet=QHBoxLayout();box.addLayout(feet)
     buttons={k:QPushButton(t) for k,t in zip(RATINGS,('1 忘了','2 困难','3 记得','4 熟练'))}
@@ -135,7 +159,7 @@ def run():
         word.setText(c['word'] if c else '暂无待学词卡')
         info.setText(c['ipa'] if c else '可以切换等级，或导入一份词表。')
         body.setText('先回忆，再揭晓。' if c else '')
-        source.clear();reveal.setEnabled(c is not None)
+        source.clear();scroller.verticalScrollBar().setValue(0);reveal.setEnabled(c is not None)
         for b in buttons.values(): b.setEnabled(False)
     def show_answer():
         c=state['card']
@@ -148,23 +172,31 @@ def run():
         if state['shown'] and state['card']:
             state['last']=state['card']['id']
             db.rate(state['last'],k,int(time.time()));refresh()
+    def import_result(counts):
+        n,u,d,b=counts
+        msg=f'新增 {n}，补全 {u}，重复 {d}，无效 {b}。'
+        if misses.isChecked():
+            msg+='退出错词复盘即可查看新导入的词。'
+        feedback.setText(msg);feedback.show()
+        refresh()
     def load_local():
         p,_=QFileDialog.getOpenFileName(win,'导入本地词表','', '词表 (*.tsv *.csv)')
         if not p:return
         try:
             f=Path(p)
             if f.stat().st_size>16*1024*1024: raise ValueError('请选择不超过 16 MB 的分批词表。')
-            n,u,d,b=db.ingest(f.read_text(encoding='utf-8-sig'))
-            refresh();QMessageBox.information(win,'导入结果',f'新增 {n}，补全 {u}，重复 {d}，无效 {b}。')
-        except (OSError,UnicodeError,ValueError,csv.Error) as e:
+            import_result(db.ingest(f.read_text(encoding='utf-8-sig')))
+        except UnicodeDecodeError:
+            QMessageBox.warning(win,'未导入','未识别词表编码。请另存为 UTF-8 CSV 或 TSV 后重试。')
+        except (OSError,ValueError,csv.Error) as e:
             QMessageBox.warning(win,'未导入',str(e))
     level.currentTextChanged.connect(refresh);misses.toggled.connect(refresh)
-    demo.clicked.connect(lambda: (db.ingest(DEMO),refresh()))
+    demo.clicked.connect(lambda: import_result(db.ingest(DEMO)))
     local.clicked.connect(load_local);reveal.clicked.connect(show_answer)
     for i,(k,b) in enumerate(buttons.items(),1):
         b.clicked.connect(lambda _checked=False,r=k:save(r))
         QShortcut(QKeySequence(str(i)),win,activated=lambda r=k:save(r))
-    QShortcut(QKeySequence('Space'),win,activated=show_answer)
+    # Native button/checkbox handling keeps Space with the focused control.
     refresh();win.show()
     if '--smoke-test' in sys.argv:
         from PySide6.QtCore import QTimer
@@ -180,6 +212,42 @@ def run():
         assert word.text() == 'meticulous'
         reveal.click(); buttons['good'].click()
         assert word.text() == '暂无待学词卡' and db.log_count() == 2
+        from PySide6.QtTest import QTest
+        misses.setChecked(False)
+        misses.setFocus(); app.processEvents()
+        QTest.keyClick(misses,Qt.Key.Key_Space)
+        assert misses.isChecked(), 'Space must toggle the focused checkbox'
+        misses.setChecked(False)
+        demo.setFocus(); app.processEvents()
+        QTest.keyClick(demo,Qt.Key.Key_Space)
+        assert not state['shown'], 'Space on the demo button must not reveal the card'
+        reveal.setFocus(); app.processEvents()
+        QTest.keyClick(reveal,Qt.Key.Key_Space)
+        assert state['shown'], 'Space activates the focused Reveal button'
+        level.setCurrentText('CET4')
+        db.ingest('level,word,gloss_line\nCET4,extensive,'+'这是一条用于验证小窗口滚动时内容可见的独立测试释义。'*70+'\n')
+        for c in db.cards('CET4',int(time.time())):
+            if c['word']!='extensive':
+                db.rate(c['id'],'easy',int(time.time()))
+        refresh()
+        win.resize(610,520);app.processEvents()
+        reveal.click();app.processEvents()
+        scroll=win.findChild(QWidget,'cardScroll')
+        assert scroll is not None and scroll.verticalScrollBar().maximum()>0, 'Long gloss must be scrollable'
+        assert reveal.geometry().bottom()<win.height() and buttons['easy'].geometry().bottom()<win.height()
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        with TemporaryDirectory() as folder:
+            wrong_file=Path(folder)/'bad.csv'
+            wrong_file.write_bytes('level,word,gloss_line\nCET4,clear,清楚\n'.encode('gbk'))
+            with patch.object(QFileDialog,'getOpenFileName',return_value=(str(wrong_file),'')), patch.object(QMessageBox,'warning') as warning:
+                local.click()
+                assert warning.called and '请另存为 UTF-8' in warning.call_args.args[2], 'encoding message must be actionable'
+        misses.setChecked(True);demo.click();app.processEvents()
+        feedback=win.findChild(QLabel,'importFeedback')
+        assert feedback is not None and '退出错词复盘' in feedback.text(), 'demo import must tell user how to see newly imported items'
+        print('Qt offline GUI smoke: encoding guidance and demo import feedback PASS')
+        print('Qt offline GUI smoke: keyboard focus and long gloss at 610×520 PASS')
         print('Qt offline GUI smoke: import → reveal → wrong-review → recover PASS')
         QTimer.singleShot(20,app.quit)
     try:return app.exec()

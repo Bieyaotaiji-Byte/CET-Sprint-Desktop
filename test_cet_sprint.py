@@ -34,6 +34,18 @@ class Tests(unittest.TestCase):
         self.db.rate(c['id'],'good',701)
         self.assertNotIn(c['id'],[x['id'] for x in self.db.cards('CET6',701,mistakes=True)])
         self.assertEqual(self.db.log_count(),2)
+    def test_header_spaces_are_accepted(self):
+        self.assertEqual(self.db.ingest('level, word, gloss_line\nCET4,vivid,生动的\n'),(1,0,0,0))
+        self.assertEqual(self.db.cards('CET4',0)[0]['gloss'],'生动的')
+
+    def test_fill_gloss_keeps_prior_source_page_and_ipa(self):
+        self.db.ingest('level\tword\tipa\tgloss_line\tsource\tpdf_page\nCET6\talpha\t/a/\t\tOriginal\t42\n')
+        card=self.db.cards('CET6',0)[0]
+        self.db.rate(card['id'],'again',100)
+        self.assertEqual(self.db.ingest('level\tword\tgloss_line\nCET6\talpha\t第一\n'),(0,1,0,0))
+        c=self.db.cards('CET6',101,mistakes=True)[0]
+        self.assertEqual((c['source'],c['page'],c['ipa'],c['due']),('Original',42,'/a/',700))
+
     def test_wrong_header_and_invalid_rating(self):
         with self.assertRaises(ValueError):
             self.db.ingest('bad\tcolumn\n1\t2\n')
