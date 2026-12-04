@@ -1,0 +1,150 @@
+name: Desktop preview
+'on':
+  pull_request:
+    branches: ['main', 'release/v*']
+  push:
+    branches: ['release/v0.1.0-preview.1']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-24.04, platform: linux-x64}
+          - {runner: windows-2025, platform: windows-x64}
+          - {runner: macos-26, platform: macos-arm64}
+          - {runner: macos-15-intel, platform: macos-x64}
+    env:
+      PLATFORM: ${{ matrix.platform }}
+      QT_QPA_PLATFORM: offscreen
+      QT_MEDIA_BACKEND: ffmpeg
+      PYTHONUTF8: '1'
+      CET_REQUIRE_QT: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y libegl1 libgl1 libxkbcommon-x11-0 libxcb-cursor0 libasound2t64 libva-drm2
+      - run: python -m pip install PySide6==6.12.1 PyInstaller==6.22.3
+      - name: Verify runner architecture and Qt Multimedia runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - "${{ runner.arch }}" "${{ matrix.platform }}" <<'PY'
+          import platform, subprocess, sys
+          from pathlib import Path
+          import PySide6
+          from PySide6.QtMultimedia import QAudioDecoder, QMediaPlayer
+
+          runner_arch, plat = sys.argv[1], sys.argv[2]
+          machine = platform.machine().lower()
+          print(f"platform={plat} runner_arch={runner_arch} machine={machine}")
+          if plat.endswith("-arm64"):
+              assert runner_arch == "ARM64" and machine in ("arm64", "aarch64"), f"Expected arm64, got {runner_arch}/{machine}"
+          else:
+              assert runner_arch == "X64" and machine in ("x86_64", "amd64"), f"Expected x64, got {runner_arch}/{machine}"
+          if sys.platform.startswith("linux"):
+              base = Path(PySide6.__file__).parent
+              for rel in ("Qt/lib/libQt6Multimedia.so.6", "Qt/plugins/multimedia/libffmpegmediaplugin.so"):
+                  lib = base / rel
+                  assert lib.exists(), f"Missing {lib}"
+                  out = subprocess.check_output(["ldd", str(lib)], text=True)
+                  missing = [line.strip() for line in out.splitlines() if "not found" in line]
+                  assert not missing, f"{rel} missing shared libs: {missing}"
+          print("QtMultimedia import and runtime check PASS", QAudioDecoder.__name__, QMediaPlayer.__name__)
+          PY
+      - name: Test vocabulary, listening and local audio decoding
+        run: python -m unittest -v
+      - name: Freeze and smoke-test the native app
+        shell: bash
+        run: |
+          set -euo pipefail
+          mode=()
+          if [[ "$RUNNER_OS" == macOS ]]; then mode+=(--windowed --osx-bundle-identifier org.cetsprint.desktop); fi
+          if [[ "$RUNNER_OS" == Windows ]]; then mode+=(--windowed); fi
+          python -m PyInstaller --noconfirm --clean --onedir --name CET-Sprint "${mode[@]}" --add-data demo_listening.json:. --add-data demo_listening.ogg:. cet_sprint.py
+          case "$RUNNER_OS" in
+            macOS) exe='dist/CET-Sprint.app/Contents/MacOS/CET-Sprint'; bundled='dist/CET-Sprint.app/Contents/Resources' ;;
+            Windows) exe='dist/CET-Sprint/CET-Sprint.exe'; bundled='dist/CET-Sprint/_internal' ;;
+            Linux) exe='dist/CET-Sprint/CET-Sprint'; bundled='dist/CET-Sprint/_internal' ;;
+          esac
+          cmp demo_listening.json "$bundled/demo_listening.json"
+          cmp demo_listening.ogg "$bundled/demo_listening.ogg"
+          python - "$exe" demo_listening.json <<'PY'
+          import json, subprocess, sys, tempfile
+          from pathlib import Path
+
+          exe = str(Path(sys.argv[1]).resolve())
+          demo_obj = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
+          for flag in ("--smoke-test", "--smoke-test-listening"):
+              with tempfile.TemporaryDirectory(prefix="cet_smoke_cwd_") as tmp:
+                  subprocess.run([exe, flag], cwd=tmp, check=True, timeout=60)
+          with tempfile.TemporaryDirectory(prefix="cet_smoke_neg_") as tmp:
+              root = Path(tmp)
+              no_audio = root / "no_audio.json"
+              no_audio.write_text(json.dumps({**demo_obj, "audio": "missing.ogg"}), encoding="utf-8")
+              (root / "bad.ogg").write_bytes(b"not an Ogg stream")
+              corrupt = root / "corrupt.json"
+              corrupt.write_text(json.dumps({**demo_obj, "audio": "bad.ogg"}), encoding="utf-8")
+              for case, target in (("missing_json", root / "missing.json"), ("missing_audio", no_audio), ("corrupt_audio", corrupt)):
+                  res = subprocess.run([exe, "--smoke-test-listening", str(target)], cwd=tmp, timeout=60)
+                  assert res.returncode == 1, f"Expected exit 1 for {case}, got {res.returncode}"
+                  print(f"Frozen negative check PASS: {case} (exit 1)", flush=True)
+          PY
+      - name: Build portable archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p package/CET-Sprint preview
+          cp README.md demo_listening.json demo_listening.ogg package/CET-Sprint/
+          cp -r data package/CET-Sprint/
+          name="CET-Sprint-v0.1.0-preview.1-$PLATFORM"
+          case "$RUNNER_OS" in
+            macOS) ditto dist/CET-Sprint.app package/CET-Sprint/CET-Sprint.app
+                   ditto -c -k --keepParent package/CET-Sprint "preview/$name.zip" ;;
+            Windows) cp -r dist/CET-Sprint package/CET-Sprint/Application
+                     python -c 'import shutil,sys; shutil.make_archive(sys.argv[1],"zip","package","CET-Sprint")' "preview/$name" ;;
+            Linux) cp -a dist/CET-Sprint package/CET-Sprint/Application
+                   tar -czf "preview/$name.tar.gz" -C package CET-Sprint ;;
+          esac
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.platform }}
+          path: preview/*
+          if-no-files-found: error
+  publish:
+    needs: package
+    if: github.event_name == 'push' && github.ref == 'refs/heads/release/v0.1.0-preview.1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: assets
+          pattern: desktop-*
+          merge-multiple: true
+      - name: Publish only after all four platforms pass
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd assets
+          files=(CET-Sprint-*)
+          test "${#files[@]}" -eq 4
+          sha256sum "${files[@]}" > SHA256SUMS.txt
+          gh release create v0.1.0-preview.1 "${files[@]}" SHA256SUMS.txt --target "$GITHUB_SHA" --title 'CET Sprint v0.1.0-preview.1' --prerelease --notes '离线桌面预览版，包含可导入的原创词汇练习和三道原创听力题（非官方真题）。下载后解压，无需安装 Python。macOS 包未做 Developer ID 签名和公证，Windows 包也未做发布者签名。每个平台均通过自动化构建与冒烟测试，未做实体机器扬声器测试。'
