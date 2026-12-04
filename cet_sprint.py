@@ -89,16 +89,26 @@ class Store:
         return self.conn.execute('SELECT COUNT(*) FROM reviews').fetchone()[0]
 
 def run():
+    import sys
+    if '--smoke-test-listening' in sys.argv:
+        from cet_listening import smoke_test_listening
+        return smoke_test_listening()
     from PySide6.QtCore import Qt,QStandardPaths
     from PySide6.QtGui import QKeySequence,QShortcut
     from PySide6.QtWidgets import (QApplication,QWidget,QVBoxLayout,QHBoxLayout,QPushButton,
         QLabel,QComboBox,QCheckBox,QFileDialog,QMessageBox,QFrame,QScrollArea)
-    import sys
 
     app=QApplication(sys.argv)
     app.setApplicationName('CET Sprint')
-    data_dir=Path(QStandardPaths.writableLocation(QStandardPaths.AppDataLocation))
-    data_dir.mkdir(parents=True,exist_ok=True)
+    smoke='--smoke-test' in sys.argv
+    smoke_tmp=None
+    if smoke:
+        from tempfile import TemporaryDirectory
+        smoke_tmp=TemporaryDirectory(prefix='cet_sprint_smoke_')
+        data_dir=Path(smoke_tmp.name)
+    else:
+        data_dir=Path(QStandardPaths.writableLocation(QStandardPaths.AppDataLocation))
+        data_dir.mkdir(parents=True,exist_ok=True)
     db=Store(data_dir/'study.sqlite3')
     from cet_listening import show_listening
     win=QWidget()
@@ -198,7 +208,7 @@ def run():
         QShortcut(QKeySequence(str(i)),win,activated=lambda r=k:save(r))
     # Native button/checkbox handling keeps Space with the focused control.
     refresh();win.show()
-    if '--smoke-test' in sys.argv:
+    if smoke:
         from PySide6.QtCore import QTimer
         app.processEvents()
         assert win.isVisible() and word.text() == '暂无待学词卡'
@@ -246,12 +256,16 @@ def run():
         misses.setChecked(True);demo.click();app.processEvents()
         feedback=win.findChild(QLabel,'importFeedback')
         assert feedback is not None and '退出错词复盘' in feedback.text(), 'demo import must tell user how to see newly imported items'
-        print('Qt offline GUI smoke: encoding guidance and demo import feedback PASS')
-        print('Qt offline GUI smoke: keyboard focus and long gloss at 610×520 PASS')
-        print('Qt offline GUI smoke: import → reveal → wrong-review → recover PASS')
+        if sys.stdout is not None:
+            print('Qt offline GUI smoke: encoding guidance and demo import feedback PASS')
+            print('Qt offline GUI smoke: keyboard focus and long gloss at 610×520 PASS')
+            print('Qt offline GUI smoke: import → reveal → wrong-review → recover PASS')
         QTimer.singleShot(20,app.quit)
     try:return app.exec()
-    finally:db.close()
+    finally:
+        db.close()
+        if smoke_tmp is not None:
+            smoke_tmp.cleanup()
 
 if __name__=='__main__':
     raise SystemExit(run())

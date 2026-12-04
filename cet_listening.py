@@ -242,3 +242,71 @@ def show_listening(parent,db_path):
         def done(self,r):
             self.player.stop();super().done(r)
     return Dialog()
+
+def smoke_test_listening(deck_path=DEMO, timeout_ms=5000, decoder_factory=None):
+    import sys
+
+    def emit(msg, err=False):
+        stream = sys.stderr if err else sys.stdout
+        if stream is not None:
+            print(msg, file=stream)
+
+    if type(timeout_ms) is not int or timeout_ms <= 0:
+        emit("Qt offline listening smoke FAIL: 超时时间必须是正整数毫秒。", err=True)
+        return 1
+    try:
+        deck = load_deck(deck_path)
+    except ValueError as exc:
+        emit(f"Qt offline listening smoke FAIL: {exc}", err=True)
+        return 1
+    from PySide6.QtCore import QEventLoop, QTimer, QUrl
+    from PySide6.QtMultimedia import QAudioDecoder
+    from PySide6.QtWidgets import QApplication
+
+    app = QApplication.instance() or QApplication(sys.argv[:1])
+    dec = decoder_factory() if decoder_factory is not None else QAudioDecoder()
+    loop = QEventLoop()
+    samples = 0
+    error = None
+    done = False
+
+    def finish(err=None):
+        nonlocal error, done
+        if done:
+            return
+        done = True
+        error = err
+        dec.stop()
+        loop.quit()
+
+    def on_buffer():
+        nonlocal samples
+        buf = dec.read()
+        samples += buf.sampleCount()
+        if samples > 0:
+            finish(None)
+
+    def on_finished():
+        finish(None if samples > 0 else "未解码出任何音频采样。")
+
+    def on_error(*_):
+        finish(dec.errorString() or "音频解码失败。")
+
+    dec.bufferReady.connect(on_buffer)
+    dec.finished.connect(on_finished)
+    dec.error.connect(on_error)
+    timer = QTimer()
+    timer.setSingleShot(True)
+    timer.timeout.connect(lambda: finish(f"音频解码超时（>{timeout_ms} ms）。"))
+    dec.setSource(QUrl.fromLocalFile(str(deck.audio)))
+    timer.start(timeout_ms)
+    dec.start()
+    if not done:
+        loop.exec()
+    timer.stop()
+    dec.stop()
+    if error is None and samples > 0:
+        emit(f"Qt offline listening smoke: {deck.audio.name} decoded {samples} samples PASS")
+        return 0
+    emit(f"Qt offline listening smoke FAIL: {error or '未收到音频采样。'}", err=True)
+    return 1

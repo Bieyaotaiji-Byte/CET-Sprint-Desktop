@@ -5,14 +5,14 @@ import unittest
 from pathlib import Path
 
 try:
-    from PySide6.QtCore import QUrl
+    from PySide6.QtCore import QObject,QUrl,Signal
     from PySide6.QtMultimedia import QAudioDecoder,QMediaPlayer
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication
 except ImportError:
     QApplication=None
 
-from cet_listening import AttemptStore,DEMO,load_deck,show_listening
+from cet_listening import AttemptStore,DEMO,load_deck,show_listening,smoke_test_listening
 
 @unittest.skipUnless(QApplication,"PySide6 not installed; run again in Qt environment")
 class QtListeningTests(unittest.TestCase):
@@ -71,6 +71,48 @@ class QtListeningTests(unittest.TestCase):
             self.assertFalse(box.submit_button.isEnabled())
             self.assertEqual(box.player.mediaStatus(),QMediaPlayer.MediaStatus.InvalidMedia)
             box.close()
+
+
+    def test_smoke_test_listening_pass_and_failures(self):
+        self.assertEqual(smoke_test_listening(DEMO),0)
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            self.assertNotEqual(smoke_test_listening(root/'missing.json'),0)
+            obj=json.loads(DEMO.read_text(encoding='utf-8'))
+            (root/'no_audio.json').write_text(json.dumps(obj),encoding='utf-8')
+            self.assertNotEqual(smoke_test_listening(root/'no_audio.json'),0)
+            (root/'bad.ogg').write_bytes(b'not an Ogg stream')
+            obj['audio']='bad.ogg'
+            (root/'corrupt.json').write_text(json.dumps(obj),encoding='utf-8')
+            self.assertNotEqual(smoke_test_listening(root/'corrupt.json'),0)
+
+    def test_smoke_test_listening_timeout_invalid_and_no_stdio(self):
+        from unittest.mock import patch
+        class SilentDecoder(QObject):
+            bufferReady = Signal()
+            finished = Signal()
+            error = Signal()
+            def setSource(self, *_): pass
+            def start(self): pass
+            def stop(self): pass
+            def errorString(self): return ''
+        self.assertNotEqual(smoke_test_listening(DEMO,timeout_ms=0),0)
+        self.assertNotEqual(smoke_test_listening(DEMO,timeout_ms=-5),0)
+        self.assertNotEqual(smoke_test_listening(DEMO,timeout_ms=30,decoder_factory=SilentDecoder),0)
+        with patch('sys.stdout',None), patch('sys.stderr',None):
+            self.assertEqual(smoke_test_listening(DEMO),0)
+            self.assertNotEqual(smoke_test_listening(DEMO,timeout_ms=0),0)
+
+
+    def test_smoke_test_isolates_user_data_across_repeats(self):
+        import os, subprocess, sys
+        script=Path(__file__).with_name('cet_sprint.py').resolve()
+        with tempfile.TemporaryDirectory() as xdg, tempfile.TemporaryDirectory() as cwd:
+            env={**os.environ,'XDG_DATA_HOME':xdg,'QT_QPA_PLATFORM':'offscreen','QT_MEDIA_BACKEND':'ffmpeg'}
+            for _ in range(2):
+                res=subprocess.run([sys.executable,str(script),'--smoke-test'],cwd=cwd,env=env,capture_output=True,text=True,timeout=30)
+                self.assertEqual(res.returncode,0,res.stderr)
+            self.assertEqual(list(Path(xdg).rglob('study.sqlite3')),[])
 
 if __name__=='__main__':
     unittest.main()
