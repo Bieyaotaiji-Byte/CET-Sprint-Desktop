@@ -92,6 +92,9 @@ def run():
     import sys
     if '--smoke-test-listening' in sys.argv:
         from cet_listening import smoke_test_listening
+        i = sys.argv.index('--smoke-test-listening')
+        if i + 1 < len(sys.argv) and not sys.argv[i + 1].startswith('-'):
+            return smoke_test_listening(sys.argv[i + 1])
         return smoke_test_listening()
     from PySide6.QtCore import Qt,QStandardPaths
     from PySide6.QtGui import QKeySequence,QShortcut

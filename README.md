@@ -30,4 +30,14 @@ Linux 无桌面会话可执行离屏冒烟测试（`--smoke-test` 自动使用�
 
 本地包由 JSON 和同目录独立音频文件组成。字段与例子见 `demo_listening.json`；自备内容把 `kind` 改为 `imported`、音频写文件名、`correct` 用从 0 开始的选项索引。支持 Ogg、WAV、MP3、M4A、FLAC、Opus，实际解码取决于 Qt 的本机多媒体后端。程序不接网络音频或视频。
 
-已验证：Linux 云端离屏环境的源码单测、词卡冒烟、Qt FFmpeg 离线解码及 Linux PyInstaller 冻结目录正反例。未验证：无音频输出设备，未做实际扬声器试听；Windows、macOS（Intel / Apple Silicon）冻结产物、实机启动与平台安装包尚未验证，亦未公开发布。
+## Linux 运行库诊断
+Linux 预览包仅面向 Ubuntu 24.04（x86_64）构建，不承诺兼容任意 Linux 发行版。若启动或点击听力时报缺少共享库（例如 `ImportError: libva-drm.so.2: cannot open shared object file`），可按 Ubuntu 24.04 最小依赖补齐并复检：
+
+    sudo apt-get install -y libegl1 libgl1 libxkbcommon-x11-0 libxcb-cursor0 libasound2t64 libva-drm2
+    python -c "import PySide6.QtMultimedia; print('OK')"
+    ldd "$(python -c 'import PySide6, pathlib; print(pathlib.Path(PySide6.__file__).parent / "Qt/lib/libQt6Multimedia.so.6")')" | grep "not found"
+
+## 验证与发布状态
+- 已验证：Linux 沙箱离屏源码单测、词卡冒烟、Qt FFmpeg 离线解码及 Linux 冻结目录正反例；GitHub Actions PR 候选（Run #47256827353）中 Windows x64 与 Intel macOS 构建冒烟通过，且 PR 上 `publish` 正确跳过。
+- 待验证：Ubuntu 24.04 补齐 `libva-drm2` 后的 CI 重跑、Apple Silicon（`macos-26` arm64）CI 构建与冒烟、实体机扬声器试听与真实桌面启动。
+- 未发布 / 未签名：当前**尚未发布公开 GitHub Release 安装包**，未提供下载链接，也未做 Apple Developer ID 签名/公证或 Windows 代码签名。

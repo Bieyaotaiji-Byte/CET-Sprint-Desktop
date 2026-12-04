@@ -17,13 +17,14 @@ jobs:
         include:
           - {runner: ubuntu-24.04, platform: linux-x64}
           - {runner: windows-2025, platform: windows-x64}
-          - {runner: macos-15, platform: macos-arm64}
+          - {runner: macos-26, platform: macos-arm64}
           - {runner: macos-15-intel, platform: macos-x64}
     env:
       PLATFORM: ${{ matrix.platform }}
       QT_QPA_PLATFORM: offscreen
       QT_MEDIA_BACKEND: ffmpeg
       PYTHONUTF8: '1'
+      CET_REQUIRE_QT: '1'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -34,8 +35,35 @@ jobs:
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y libegl1 libgl1 libxkbcommon-x11-0 libxcb-cursor0 libasound2t64
+          sudo apt-get install -y libegl1 libgl1 libxkbcommon-x11-0 libxcb-cursor0 libasound2t64 libva-drm2
       - run: python -m pip install PySide6==6.12.1 PyInstaller==6.22.3
+      - name: Verify runner architecture and Qt Multimedia runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - "${{ runner.arch }}" "${{ matrix.platform }}" <<'PY'
+          import platform, subprocess, sys
+          from pathlib import Path
+          import PySide6
+          from PySide6.QtMultimedia import QAudioDecoder, QMediaPlayer
+
+          runner_arch, plat = sys.argv[1], sys.argv[2]
+          machine = platform.machine().lower()
+          print(f"platform={plat} runner_arch={runner_arch} machine={machine}")
+          if plat.endswith("-arm64"):
+              assert runner_arch == "ARM64" and machine in ("arm64", "aarch64"), f"Expected arm64, got {runner_arch}/{machine}"
+          else:
+              assert runner_arch == "X64" and machine in ("x86_64", "amd64"), f"Expected x64, got {runner_arch}/{machine}"
+          if sys.platform.startswith("linux"):
+              base = Path(PySide6.__file__).parent
+              for rel in ("Qt/lib/libQt6Multimedia.so.6", "Qt/plugins/multimedia/libffmpegmediaplugin.so"):
+                  lib = base / rel
+                  assert lib.exists(), f"Missing {lib}"
+                  out = subprocess.check_output(["ldd", str(lib)], text=True)
+                  missing = [line.strip() for line in out.splitlines() if "not found" in line]
+                  assert not missing, f"{rel} missing shared libs: {missing}"
+          print("QtMultimedia import and runtime check PASS", QAudioDecoder.__name__, QMediaPlayer.__name__)
+          PY
       - name: Test vocabulary, listening and local audio decoding
         run: python -m unittest -v
       - name: Freeze and smoke-test the native app
@@ -53,14 +81,26 @@ jobs:
           esac
           cmp demo_listening.json "$bundled/demo_listening.json"
           cmp demo_listening.ogg "$bundled/demo_listening.ogg"
-          python - "$exe" <<'PY'
-          import subprocess, sys, tempfile
+          python - "$exe" demo_listening.json <<'PY'
+          import json, subprocess, sys, tempfile
           from pathlib import Path
 
           exe = str(Path(sys.argv[1]).resolve())
+          demo_obj = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
           for flag in ("--smoke-test", "--smoke-test-listening"):
               with tempfile.TemporaryDirectory(prefix="cet_smoke_cwd_") as tmp:
                   subprocess.run([exe, flag], cwd=tmp, check=True, timeout=60)
+          with tempfile.TemporaryDirectory(prefix="cet_smoke_neg_") as tmp:
+              root = Path(tmp)
+              no_audio = root / "no_audio.json"
+              no_audio.write_text(json.dumps({**demo_obj, "audio": "missing.ogg"}), encoding="utf-8")
+              (root / "bad.ogg").write_bytes(b"not an Ogg stream")
+              corrupt = root / "corrupt.json"
+              corrupt.write_text(json.dumps({**demo_obj, "audio": "bad.ogg"}), encoding="utf-8")
+              for case, target in (("missing_json", root / "missing.json"), ("missing_audio", no_audio), ("corrupt_audio", corrupt)):
+                  res = subprocess.run([exe, "--smoke-test-listening", str(target)], cwd=tmp, timeout=60)
+                  assert res.returncode == 1, f"Expected exit 1 for {case}, got {res.returncode}"
+                  print(f"Frozen negative check PASS: {case} (exit 1)", flush=True)
           PY
       - name: Build portable archive
         shell: bash

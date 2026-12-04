@@ -1,4 +1,5 @@
 import json
+import os
 import tempfile
 import time
 import unittest
@@ -10,6 +11,8 @@ try:
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication
 except ImportError:
+    if os.environ.get("CET_REQUIRE_QT") == "1":
+        raise
     QApplication=None
 
 from cet_listening import AttemptStore,DEMO,load_deck,show_listening,smoke_test_listening
