@@ -21,11 +21,17 @@ Linux 无桌面会话可用临时用户目录执行 GUI 冒烟测试：
 
     XDG_DATA_HOME="$(mktemp -d)" QT_QPA_PLATFORM=offscreen python cet_sprint.py --smoke-test
 
+带听力多媒体回归测试的离屏执行方式：
+
+    QT_QPA_PLATFORM=offscreen QT_MEDIA_BACKEND=ffmpeg CET_REQUIRE_QT=1 XDG_DATA_HOME="$(mktemp -d)" python -m unittest -v
+
 ## 本轮边界
 仅实现背词、到期复习、错词复盘和导入。当前使用标明的固定间隔，未集成 FSRS；另提供下方的原创离线听力练习；作文、真实套题、教程、FSRS、遗忘曲线完整图表及平台安装包待实现。现在发布的是源码验证版。
 
 ## 六级听力试用
 点击「六级听力精练」。随附三道原创题和离线合成语音（FFmpeg/libflite，约 43 秒），不是考试真题，也不是官方评分。可以播放、暂停、拖进度、切换速度；答案与原文只在完整交卷后显示。成绩和错题题号保存在本机，重开同一练习会显示上一次结果。
+
+未交卷时，已选答案与音频进度按练习包指纹存为本机草稿；重开同一练习会恢复选项和进度，但不会自动播放。点「清除草稿并重开」可显式放弃草稿。交卷成功时保存成绩与删除草稿在同一事务中完成，草稿不再出现；未答完或本地存储失败时保留草稿，可重试交卷。
 
 本地包由 JSON 和同目录独立音频文件组成。字段与例子见 `demo_listening.json`；自备内容把 `kind` 改为 `imported`、音频写文件名、`correct` 用从 0 开始的选项索引。支持 Ogg、WAV、MP3、M4A、FLAC、Opus，实际解码取决于 Qt 的本机多媒体后端。程序不接网络音频或视频。
 

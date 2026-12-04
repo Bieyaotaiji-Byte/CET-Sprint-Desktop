@@ -1,9 +1,10 @@
 import json
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
 
-from cet_listening import DEMO, AttemptStore, Round, load_deck
+from cet_listening import DEMO, MAX_POSITION, AttemptStore, Round, load_deck
 
 class ListeningTests(unittest.TestCase):
     def setUp(self):
@@ -50,6 +51,37 @@ class ListeningTests(unittest.TestCase):
             self.assertFalse(db.save(report,101))
         with AttemptStore(p) as db:
             self.assertEqual(db.history(deck.key)[0][1:],(100,0,3,[0,1,2]))
+
+    def test_drafts_are_fingerprint_scoped_bounded_and_cleared_with_history(self):
+        deck=load_deck(DEMO)
+        other_root=self.root/'other';other_root.mkdir()
+        other_obj=json.loads(DEMO.read_text(encoding='utf-8'));other_obj['title']='另一份练习'
+        (other_root/'demo_listening.ogg').write_bytes(DEMO.with_name('demo_listening.ogg').read_bytes())
+        (other_root/'deck.json').write_text(json.dumps(other_obj),encoding='utf-8')
+        other=load_deck(other_root/'deck.json')
+        p=self.root/'lis.sqlite3'
+        with AttemptStore(p) as db:
+            db.save_draft(deck.key,{0:2,-1:9,'x':3},-5,100)
+            db.save_draft(other.key,{0:1},9000,100)
+            db.save_draft(deck.key,{0:1},MAX_POSITION+99999,101)
+        with AttemptStore(p) as db:
+            self.assertEqual(db.load_draft(deck.key),({'0':1},MAX_POSITION))
+            self.assertEqual(db.load_draft(other.key),({'0':1},9000))
+        s=Round(deck)
+        for i,q in enumerate(deck.questions): s.choose(i,q.correct)
+        report=s.submit()
+        with AttemptStore(p) as db:
+            db.conn.execute("CREATE TRIGGER block_draft_delete BEFORE DELETE ON listening_drafts BEGIN SELECT RAISE(ABORT,'boom'); END")
+            with self.assertRaises(sqlite3.Error): db.save(report,200)
+            db.conn.execute('DROP TRIGGER block_draft_delete')
+            self.assertEqual(db.history(deck.key),[])
+            self.assertEqual(db.load_draft(deck.key),({'0':1},MAX_POSITION))
+        with AttemptStore(p) as db:
+            self.assertEqual(db.load_draft(deck.key),({'0':1},MAX_POSITION))
+            self.assertTrue(db.save(report,200))
+            self.assertIsNone(db.load_draft(deck.key))
+            self.assertEqual(len(db.history(deck.key)),1)
+            self.assertEqual(db.load_draft(other.key),({'0':1},9000))
 
     def test_audio_must_stay_next_to_the_deck(self):
         for x in ('../other.ogg','https://example.invalid/a.mp3','C:/x.wav','wrong.mp4'):

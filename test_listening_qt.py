@@ -1,8 +1,10 @@
 import json
+import sqlite3
 import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 try:
     from PySide6.QtCore import QUrl
@@ -58,6 +60,71 @@ class QtListeningTests(unittest.TestCase):
                                 if getattr(box2.questions_layout.itemAt(i).widget(),'text',None)))
             self.assertFalse(hasattr(box2,'transcript'))
             box2.close()
+
+    def test_reopen_restores_draft_without_autoplay_and_reset_clears_it(self):
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/'lis.sqlite3';deck=load_deck(DEMO)
+            box=show_listening(None,path);box.show()
+            self.assertTrue(self.wait_until(lambda:box.seek.maximum()>0))
+            box.groups[0].button(deck.questions[0].correct).click()
+            pos=min(9000,box.seek.maximum())
+            box.player.setPosition(pos);box.save_draft()
+            box.close()
+            with AttemptStore(path) as db:
+                self.assertEqual(db.load_draft(deck.key)[0],{'0':deck.questions[0].correct})
+            box2=show_listening(None,path);box2.show()
+            self.assertEqual(box2.groups[0].checkedId(),deck.questions[0].correct)
+            self.assertTrue(all(g.checkedId()<0 for g in box2.groups[1:]))
+            self.assertTrue(self.wait_until(lambda:box2.player.position()==pos))
+            self.assertFalse(box2.player.isPlaying())
+            self.assertIn('已恢复',box2.status.text());self.assertIn('未自动播放',box2.status.text())
+            self.assertTrue(box2.reset_button.isEnabled())
+            box2.reset_button.click()
+            self.assertTrue(all(g.checkedId()<0 for g in box2.groups))
+            self.assertEqual(box2.player.position(),0)
+            self.assertFalse(box2.reset_button.isEnabled())
+            with AttemptStore(path) as db:self.assertIsNone(db.load_draft(deck.key))
+            box2.close()
+            box3=show_listening(None,path)
+            self.assertTrue(all(g.checkedId()<0 for g in box3.groups))
+            self.assertFalse(box3.reset_button.isEnabled())
+            box3.close()
+
+    def test_failed_submit_keeps_draft_and_success_cannot_resurrect_it(self):
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/'lis.sqlite3';deck=load_deck(DEMO)
+            box=show_listening(None,path);box.show()
+            box.groups[0].button(deck.questions[0].correct).click()
+            box.submit_button.click()
+            self.assertIn('还有未答题目',box.status.text())
+            with AttemptStore(path) as db:self.assertIsNotNone(db.load_draft(deck.key))
+            for i,(g,q) in enumerate(zip(box.groups,deck.questions)):
+                if i:g.button(q.correct).click()
+            with patch('cet_listening.AttemptStore.save',side_effect=sqlite3.Error('no storage')):
+                box.submit_button.click()
+            self.assertIn('暂未保存',box.status.text())
+            with AttemptStore(path) as db:
+                self.assertIsNotNone(db.load_draft(deck.key))
+                self.assertEqual(db.history(deck.key),[])
+            box.close()
+            box2=show_listening(None,path)
+            self.assertEqual(box2.groups[0].checkedId(),deck.questions[0].correct)
+            for g,q in zip(box2.groups,deck.questions):g.button(q.correct).click()
+            box2.submit_button.click()
+            self.assertTrue(hasattr(box2,'summary'))
+            with AttemptStore(path) as db:
+                self.assertIsNone(db.load_draft(deck.key))
+                self.assertEqual(len(db.history(deck.key)),1)
+            self.assertFalse(box2.reset_button.isEnabled())
+            box2.seek_audio(5000);box2.save_draft();box2.close()
+            with AttemptStore(path) as db:self.assertIsNone(db.load_draft(deck.key))
+            box3=show_listening(None,path)
+            self.assertTrue(all(g.checkedId()<0 for g in box3.groups))
+            self.assertFalse(box3.reset_button.isEnabled())
+            past=[box3.questions_layout.itemAt(i).widget().text() for i in range(box3.questions_layout.count())
+                  if hasattr(box3.questions_layout.itemAt(i).widget(),'text')]
+            self.assertTrue(any('上次练习' in t for t in past))
+            box3.close()
 
     def test_corrupt_audio_is_shown_not_silently_graded(self):
         with tempfile.TemporaryDirectory() as d:
