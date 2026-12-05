@@ -1,0 +1,110 @@
+{
+  "schema": 2,
+  "id": "reading-quiet-boredom",
+  "kind": "original",
+  "level": "CET6",
+  "title": "The Quiet Power of Boredom",
+  "source": "CET Sprint 原创示范",
+  "license": "原创示范内容，可自由用于学习",
+  "passage": {
+    "paragraphs": [
+      {
+        "id": "p1",
+        "text": "Boredom has a bad reputation. In a world where a phone can fill every spare minute, an empty afternoon feels like a failure of planning. Yet a growing body of research suggests that boredom is not merely a gap to be filled. It can be a quiet workshop for the mind."
+      },
+      {
+        "id": "p2",
+        "text": "Psychologists distinguish between two kinds of boredom. One is situational: a delayed train or a dull lecture. The other is more troubling, a chronic inability to engage with anything. The first kind, they argue, can push us to explore. When the usual distractions disappear, the brain starts looking for new patterns and connections."
+      },
+      {
+        "id": "p3",
+        "text": "In a well-known experiment, participants were asked to spend fifteen minutes alone in a room with no phone, book or screen. They could only stare at the ceiling or think. Afterwards, they completed a task that asked them to list as many uses as possible for a pair of plastic cups. The participants who had endured the quiet break produced more original ideas than those who went straight to the task."
+      },
+      {
+        "id": "p4",
+        "text": "The benefit depends on how we respond. If boredom sends us into rumination—replaying old worries in a loop—it can drain energy and lower mood. But if we treat the empty moment as an invitation, it may restore curiosity. The difference is not the absence of stimulation; it is the attitude we bring to it."
+      },
+      {
+        "id": "p5",
+        "text": "For students, the lesson is practical. Protect small pockets of time when nothing is scheduled: a walk without headphones, a bus ride without scrolling. Ideas rarely arrive on command. More often, they appear after the mind has been allowed to wander. Boredom, handled well, is not time wasted; it is attention coming back to life."
+      }
+    ]
+  },
+  "questions": [
+    {
+      "id": "q1",
+      "prompt": "What is the main idea of the passage?",
+      "choices": [
+        "Boredom is always a sign that something has gone wrong.",
+        "Boredom can support creativity when we approach it with the right attitude.",
+        "Phones are the main cause of boredom among students.",
+        "Creative ideas appear only when people are completely alone."
+      ],
+      "correct": 1,
+      "explanation": "文章先纠正“无聊是浪费”的成见，再说明无聊能给大脑留出联想空间，最后强调关键在于我们如何回应它，因此选第二项。",
+      "evidence": [
+        {"paragraph": "p1", "quote": "It can be a quiet workshop for the mind."}
+      ]
+    },
+    {
+      "id": "q2",
+      "prompt": "What did participants do in the experiment described in Paragraph 3?",
+      "choices": [
+        "They listed uses for plastic cups while watching a video.",
+        "They spent fifteen minutes without any entertainment.",
+        "They discussed their worries with a psychologist.",
+        "They walked outside without headphones."
+      ],
+      "correct": 1,
+      "explanation": "原文明确说参与者被要求在没有手机、书或屏幕的房间里独处十五分钟，之后才做列举塑料杯用途的任务。",
+      "evidence": [
+        {"paragraph": "p3", "quote": "spend fifteen minutes alone in a room with no phone, book or screen"}
+      ]
+    },
+    {
+      "id": "q3",
+      "prompt": "Why does the author mention \"a delayed train\"?",
+      "choices": [
+        "To give an example of situational boredom.",
+        "To show that travel is more tiring than study.",
+        "To argue that public transport should be improved.",
+        "To explain why people prefer to read on trains."
+      ],
+      "correct": 0,
+      "explanation": "第二段把“a delayed train or a dull lecture”列为情境性无聊的例子，用来区别于长期的、难以投入的无聊。",
+      "evidence": [
+        {"paragraph": "p2", "quote": "One is situational: a delayed train or a dull lecture."}
+      ]
+    },
+    {
+      "id": "q4",
+      "prompt": "The word \"rumination\" in Paragraph 4 is closest in meaning to ______.",
+      "choices": [
+        "repeated worrying about the same problems",
+        "careful planning for the future",
+        "sharing ideas with a group",
+        "quick recovery from tiredness"
+      ],
+      "correct": 0,
+      "explanation": "破折号后的解释 “replaying old worries in a loop” 就是对 rumination 的释义，即反复回放旧的担忧。",
+      "evidence": [
+        {"paragraph": "p4", "quote": "replaying old worries in a loop"}
+      ]
+    },
+    {
+      "id": "q5",
+      "prompt": "What is the author's attitude toward boredom?",
+      "choices": [
+        "Cautiously positive.",
+        "Completely dismissive.",
+        "Strongly enthusiastic without any reservation.",
+        "Nostalgic for a time before phones existed."
+      ],
+      "correct": 0,
+      "explanation": "作者承认无聊有风险（若变成反复担忧会消耗精力），但整体认为处理得当的无聊有价值，属于有保留的积极态度。",
+      "evidence": [
+        {"paragraph": "p5", "quote": "Boredom, handled well, is not time wasted; it is attention coming back to life."}
+      ]
+    }
+  ]
+}

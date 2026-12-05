@@ -1,32 +1,215 @@
-# CET Sprint · 四六级离线桌面试用版
+# 四六级冲刺 · CET Sprint Desktop
 
-可运行的 PySide6 桌面词卡试用版。与 Gemini 视觉稿不同，本版本有真实的本地导入、复习调度及错词记录，不是网站，也不要求登录或启动服务。
+一款 **完全离线** 的大学英语四、六级训练桌面软件。原生窗口、单机数据库、无需账号、无需联网；今日计划、词卡、听力、阅读、写作、翻译、错题复习与学习进度都在一个应用里完成。
 
-## 启动
-Python 3.11+。先安装一次依赖，之后运行应用不联网：
+技术栈：Python 3.11–3.13 · PySide6 6.9 · SQLite · PyInstaller。**不是网页，也不依赖浏览器。**
 
-    python -m pip install -r requirements.txt
-    python cet_sprint.py
+![今日计划](docs/screenshots/today.png)
 
-点「导入演示词」可体验；选 CET4 / CET6 后，先回忆再打开释义。空格揭晓，1–4 记录复习反馈。选「错词复盘」找回此前忘记的卡片。用户数据写在系统应用数据目录中的 SQLite 文件。
+## 为什么是桌面软件
 
-## 导入
-UTF-8 TSV 或 CSV，列名 `level,word,ipa,gloss_line,source,pdf_page`。level 和 word 必需；支持 CET4/CET6。文件上限 16 MB。去重按等级和不区分大小写的词头；词条缺释义时可由后续导入补全，不抹去进度。缺释义的真实材料不能被当成权威释义。试导入的私有词条与原资料不会进入源码仓库或发行包。
+- **离线可用**：断网、无账号、无后端，所有练习与记录保存在本机。
+- **原生交互**：听力倍速播放、阅读左右分栏、写作计时、快捷键与窗口缩放。
+- **数据可控**：数据库是普通 SQLite 文件，可随时备份、导出、恢复。
+- **可安装分发**：macOS 生成 `.app`，Windows 生成 `.exe`，Linux 生成可执行目录，均由 PyInstaller 打包。
+- **旧数据可迁移**：保留旧版 `cards` / `reviews` 表，并在首次启动时增量迁移。
 
-## 验证
+## 功能一览
 
-    python -m unittest -v
+### 今日计划
+按考试倒计时和每日可用分钟生成 3–5 项任务：到期词卡、听力、阅读、写作或翻译。任务完成状态写入数据库，第二天重新计算；支持“继续上次未完成的练习”。
 
-Linux 无桌面会话可用临时用户目录执行 GUI 冒烟测试：
+### 词卡与间隔复习
+- 四级 / 六级独立词库，正面回忆、翻面揭晓。
+- 自评“不认识 / 模糊 / 认识”，按熟练度安排下次到期时间。
+- 复习页集中处理到期词卡，统计连续练习天数与到期数量。
 
-    XDG_DATA_HOME="$(mktemp -d)" QT_QPA_PLATFORM=offscreen python cet_sprint.py --smoke-test
+### 英语听力助学
+- 0.75× / 1.00× / 1.25× 倍速，进度拖动，断点续听。
+- **原词提示**：音频说到题干关键词时，在对应选项上高亮原词。
+- **同义转述提示**：音频用另一种说法表达时，提示该说法对应哪个选项。
+- “这里没听清”书签；交卷后逐题显示正确答案、错因、原文片段，并可回听证据句。
+- 严格模式关闭倍速、拖动和全部提示，模拟一次成型；助学模式记录提示使用情况。
 
-## 本轮边界
-仅实现背词、到期复习、错词复盘和导入。当前使用标明的固定间隔，未集成 FSRS；另提供下方的原创离线听力练习；作文、真实套题、教程、FSRS、遗忘曲线完整图表及平台安装包待实现。现在发布的是源码验证版。
+### 阅读：左文右题
+- 默认 55:45 左右分栏，左侧原文、右侧题目；窗口窄于 780px 时自动切成单栏，“显示原文 / 显示题目”随时切换，宽窗口恢复分栏与上次偏好。
+- 题目定位到段落，作答后高亮证据句；支持逐题前进 / 后退。
+- 交卷后显示每题正确率、答案与解析，并保留段落证据。
 
-## 六级听力试用
-点击「六级听力精练」。随附三道原创题和离线合成语音（FFmpeg/libflite，约 43 秒），不是考试真题，也不是官方评分。可以播放、暂停、拖进度、切换速度；答案与原文只在完整交卷后显示。成绩和错题题号保存在本机，重开同一练习会显示上一次结果。
+### 写作
+- 题目、提纲、建议字数与计时器。
+- 草稿自动保存在本地；交卷后按维度自评，查看参考范文与结构提示。
+- 严格模式隐藏提纲与范文。
 
-本地包由 JSON 和同目录独立音频文件组成。字段与例子见 `demo_listening.json`；自备内容把 `kind` 改为 `imported`、音频写文件名、`correct` 用从 0 开始的选项索引。支持 Ogg、WAV、MP3、M4A、FLAC、Opus，实际解码取决于 Qt 的本机多媒体后端。程序不接网络音频或视频。
+### 翻译
+- 中文原文、参考译文、信息点清单。
+- 逐句对照自查，按信息点覆盖率给出完成度反馈。
 
-已验证：Linux 云端的 Qt 解码与离屏界面流程。该环境没有音频输出设备，未做实际扬声器试听；macOS、Windows 安装版尚未验证。
+### 错题复习
+按材料、题型、错因聚合错题；可重做整套，也可只重做错题。错因选项包括“没听到 / 听错 / 词不认识 / 定位错 / 时间不够”等，便于形成弱项画像。
+
+### 资料导入
+内置 8 份原创示范材料（CET4 / CET6 各 4 类），同时支持导入本地 JSON 材料包。导入前会校验字段、音频路径、题目答案和段落引用；材料复制进应用数据目录，源文件移动不会破坏历史记录。格式见 [docs/CONTENT_FORMAT.md](docs/CONTENT_FORMAT.md)。
+
+### 进度与设置
+- 四项核心指标：连续练习、累计时长、平均正确率、到期词卡。
+- 14 天活动柱状图、分项正确率、最近练习记录。
+- 字号缩放、阅读分栏偏好、考试日期、每日分钟预算。
+- 数据目录一键打开；SQLite 在线备份与恢复。
+
+| 阅读分栏 | 听力提示 |
+| --- | --- |
+| ![阅读](docs/screenshots/reading.png) | ![听力](docs/screenshots/listening.png) |
+
+| 窄窗单栏（900×620） |
+| --- |
+| ![窄窗阅读](docs/screenshots/reading-narrow.png) |
+
+| 学习进度 |
+| --- |
+| ![进度](docs/screenshots/progress.png) |
+
+## 快速开始
+
+### 方式一：下载打包版（macOS）
+
+本地 `dist/` 目录提供 `CET-Sprint-macOS-arm64.zip`（仓库不提交二进制）。解压后把 `CET Sprint.app` 拖入“应用程序”。
+
+当前构建使用 ad-hoc 签名，未经过 Apple 公证。首次打开若提示“无法验证开发者”，请在 Finder 中右键应用选择“打开”，或执行：
+
+```bash
+xattr -dr com.apple.quarantine "/Applications/CET Sprint.app"
+```
+
+Windows 与 Linux 包由 CI 在对应系统上构建，产物名称分别为 `CET-Sprint-Windows-x86_64.zip` 和 `CET-Sprint-Linux-x86_64.tar.gz`。
+
+### 方式二：从源码运行
+
+```bash
+python3.12 -m venv .venv
+source .venv/bin/activate          # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+python -m cet_sprint
+```
+
+无显示器环境（CI / 远程调试）使用 Qt 的 offscreen 平台：
+
+```bash
+QT_QPA_PLATFORM=offscreen python -m cet_sprint --smoke-test
+```
+
+### 数据目录
+
+默认使用系统单层应用数据目录（与旧版一致；若仅在旧 0.2.0 双层 `CET Sprint/CET Sprint` 目录已有数据，会自动沿用而不隐藏；若单层与双层目录同时存在，应用**不会自动合并或覆写任意数据库**——启动时明确询问，关闭/按 `Esc`/取消将直接退出且不写入选择标记也不打开任一库；仅在明确选择且目标库成功打开后以原子替换写入 `.active_data_root`（若打开目标库或写标记失败则明确提示并干净退出，不启用错误库）。在「设置 → 数据」切库时会先校验目标库可打开且可写、再保存当前全部活跃练习草稿并原子写入选择标记，任一步失败均中止切换并保留原库、原标记与活跃会话；切库成功后清空听力/阅读/写作/翻译旧会话与计时器并退回列表，防止旧草稿串写新库；也可随时通过 `CET_SPRINT_DATA_DIR` 显式指定）：
+
+- macOS：`~/Library/Application Support/CET Sprint`
+- Windows：`%APPDATA%\CET Sprint`
+- Linux：`~/.local/share/CET Sprint`
+
+可在“设置 → 数据”中查看并打开真实路径。也可以用环境变量覆盖，适合便携使用或测试：
+
+```bash
+CET_SPRINT_DATA_DIR=/path/to/data python -m cet_sprint
+```
+
+目录结构：
+
+```text
+study.sqlite3     # 学习记录、材料索引、设置
+content/          # 导入材料与音频副本
+backups/          # 备份文件
+logs/             # 运行日志
+```
+
+## 测试
+
+```bash
+pip install -r requirements-dev.txt
+QT_QPA_PLATFORM=offscreen python -m pytest -q
+```
+
+测试覆盖内容校验与幂等导入、单层/双层数据目录保护与显式切换（保护原句 `sentence`/`material_id` 与阅读进度、不自动合并覆写）、旧库（含 `listening_drafts`）只读无损迁移、备份恢复、会话恢复、同 URL 严格/助学切换续播与晚到 `0` 防护、坏音频切回正常包恢复与迟到错误隔离、重复交卷、计划生成、统计口径、主导航、阅读分栏与窄窗单栏、听力提示、写作侧栏滚动、翻译信息点勾选与设置持久化。当前为 **43 项通过**（路径测试通过局部 mock `QStandardPaths.writableLocation` 跨平台覆盖单层/双层目录与环境覆盖，模拟只读 `OSError`/`sqlite3.Error` 验证切库失败回退，并覆盖 Linux 打包产物的 `readelf` 导入 `GLIBC` 版本校验）。
+
+macOS 上如果 Qt 平台插件被云同步工具标记为隐藏文件，可能导致 `Could not find the Qt platform plugin "cocoa"`。测试夹具会自动复制插件规避；手动运行时执行：
+
+```bash
+chflags -R nohidden .venv/lib/python*/site-packages/PySide6/Qt/plugins
+```
+
+## 打包
+
+```bash
+pip install -r requirements-dev.txt
+python packaging/build.py
+```
+
+脚本会：在临时目录构建（避免云同步目录的扩展属性破坏 macOS 签名）→ Linux 下用 `readelf -W --dyn-syms` 检查包内所有 ELF 的导入（`UND`）`GLIBC` 符号版本不高于 `2.39`（对应 Ubuntu 24.04 LTS 基线）→ macOS 下清理 xattr 并 ad-hoc 签名 → 在非源码目录运行 `--smoke-test` → 生成压缩包到 `dist/`。
+
+| 平台 | 产物 |
+| --- | --- |
+| macOS | `dist/CET-Sprint-macOS-arm64.zip`（内含 `.app`） |
+| Windows | `dist/CET-Sprint-Windows-x86_64.zip`（内含 exe 目录） |
+| Linux | `dist/CET-Sprint-Linux-x86_64.tar.gz` |
+
+PyInstaller 使用 **onedir** 模式：启动比 onefile 快，内置示范材料可以直接查看和替换。打包配置在 [packaging/cet_sprint.spec](packaging/cet_sprint.spec)，入口为 [packaging/entry.py](packaging/entry.py)。
+
+## 持续集成
+
+[.github/workflows/ci.yml](.github/workflows/ci.yml) 将 Linux 测试与打包运行器固定为 `ubuntu-24.04`（不跟随已迁移至 Ubuntu 26.04 / glibc 2.43 的 `ubuntu-latest`，避免随包系统库引入高于 2.39 的 `GLIBC` 依赖），同时保留 `windows-latest`：
+
+1. Linux 安装 Qt 与多媒体运行库（`libegl1`、`libgl1`、`libxkbcommon-x11-0`、`libdbus-1-3`、`libpulse0`、`libva-drm2`）；
+2. Python 3.12 安装依赖并在 `QT_QPA_PLATFORM=offscreen` 下执行完整单测；
+3. 运行 `python packaging/build.py` 完成打包、Linux ELF 导入 `GLIBC <= 2.39` 校验与非源码目录 `--smoke-test`；
+4. 上传 Artifacts（`CET-Sprint-ubuntu-24.04`、`CET-Sprint-windows-latest`）。
+
+**目标基线与实测区分**：
+- **目标兼容基线**：Linux x86_64 以 Ubuntu 24.04 LTS（`glibc 2.39`）为最低构建基线，面向 `glibc >= 2.39` 的桌面发行版（如 Ubuntu 24.04+、Debian 13 等）；Windows 面向 x86_64。
+- **实际测试范围**：CI 仅代表 `ubuntu-24.04` 与 `windows-latest` 在 `QT_QPA_PLATFORM=offscreen` 下的自动化单测、ELF 符号校验与打包冒烟结果；macOS arm64 实机验证仅对应早期预览版本，本次改动尚未重测（托管运行器暂不纳入自动矩阵）。不承诺未实测的发行版、ARM Linux 或未完成真机桌面验收的环境；正式发布前仍需取同一提交的 CI 产物在目标 Linux / Windows 主机做断网独立目录验收。
+
+## 设计取舍
+
+- **为什么不用 Web**：断网稳定性、原生音频控制、单文件数据库和离线分发是这款产品的核心，Web 方案会重新引入服务器、账号与浏览器兼容成本。
+- **为什么 onedir**：onefile 每次启动都要解压 Qt 与音频，首屏明显更慢；onedir 结构也更利于排查资源问题。
+- **为什么自评而非自动评分**：写作与翻译不接大模型、不上传作文，评分只能作为形成性反馈；界面明确标注“自评”，不伪装成权威分数。
+- **为什么首次启动导入示范内容**：内容注册是幂等的，同一份材料不会重复写入；用户删除后不会被强制复活。
+
+## 项目结构
+
+```text
+cet_sprint/
+  app.py            # 应用入口与 smoke test
+  paths.py          # 资源 / 数据目录
+  db.py             # SQLite、迁移、备份、恢复
+  content.py        # 材料校验、导入、示范内容注册
+  session.py        # 练习会话状态机、判分、断点恢复
+  scheduler.py      # 今日计划
+  stats.py          # 进度统计
+  ui/               # 今日、练习、复习、资料、进度、设置
+  resources/        # 图标、8 份示范 JSON、2 段合成音频
+tests/              # 单元测试 + Qt offscreen 测试
+packaging/          # PyInstaller spec、构建脚本、图标
+docs/               # 实施计划、内容格式、技术笔记、截图
+```
+
+## 已知限制
+
+- 内置听力是 TTS 合成示范，不是真人录音或考试真题；题目、解析与时间轴欢迎继续扩充和复核。
+- 跨平台打包与基线限制：Linux CI 固定在 `ubuntu-24.04`（glibc 2.39 基线）构建，不支持 `glibc < 2.39` 的更旧发行版；Windows 由 `windows-latest` CI 覆盖；macOS arm64 仅早期预览版本有本地验证（本次尚未重测）。非实测发行版与真机桌面音频输出以目标主机实测为准。
+- macOS 包未使用 Developer ID 签名与公证，分发时会有 Gatekeeper 提示。
+- 写作 / 翻译为规则化自评与自查，不提供自动语言评分。
+- 不包含云同步、账号体系、在线题库或 AI 批改；这些能力需要网络与后端，和“离线优先”的定位冲突。
+
+## 从旧版升级
+
+旧版根目录的 `cet_sprint.py` / `cet_listening.py` 单文件原型已由 `cet_sprint/` 包取代。首次启动新版本会：
+
+1. 打开原单层目录下的 `study.sqlite3`（若同时存在双层 `CET Sprint/CET Sprint/study.sqlite3`，不自动合并或删移原库，启动时提示并在「设置 → 数据」支持无损切换）；
+2. 保留 `cards`、`reviews` 表并迁移词卡与复习记录；
+3. 只读无损迁移同目录旧版 `listening.sqlite3` 中的 `listening_attempts` 与 `listening_drafts`（不删移原库，保留更新的现有草稿）；
+4. 增量创建材料、题目、作答、事件、计划等新表，并注册 8 份内置示范材料。
+
+升级前建议在“资料 → 数据备份”中先导出一份备份。
+
+## 许可
+
+仓库当前未附开源许可证。内置示范文本、题目和合成音频为原创演示内容；在补充明确许可证前，请勿将代码或内容直接再分发。

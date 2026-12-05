@@ -1,0 +1,91 @@
+{
+  "schema": 2,
+  "id": "reading4-walking-thinking",
+  "kind": "original",
+  "level": "CET4",
+  "title": "Why Walking Helps Us Think",
+  "source": "CET Sprint 原创示范",
+  "license": "原创示范内容，可自由用于学习",
+  "passage": {
+    "paragraphs": [
+      {
+        "id": "p1",
+        "text": "Walking is often treated as a simple form of exercise: good for the heart, easy to start, and cheap to continue. But researchers have noticed another benefit. Walking can also change the way we think, especially when we need to produce new ideas."
+      },
+      {
+        "id": "p2",
+        "text": "In one experiment, students were divided into two groups before a brainstorming task. One group took a ten-minute walk outside; the other sat quietly in a room. Both groups then listed as many uses as possible for an ordinary object. The walkers generated more unusual ideas, and their answers were rated as more original by independent judges."
+      },
+      {
+        "id": "p3",
+        "text": "There are several reasons for this effect. Walking increases blood flow, including to the brain. It also interrupts the constant pull of screens and deadlines. A changing view gives the mind fresh material, while the steady rhythm of steps leaves part of our attention free to wander."
+      },
+      {
+        "id": "p4",
+        "text": "The practical lesson is modest. You do not need a long hike or a perfect park. A short walk before writing, planning or studying can be enough. Nor should walking replace rest when you are truly tired. The aim is simply to create a small gap between input and output, so that ideas have room to appear."
+      }
+    ]
+  },
+  "questions": [
+    {
+      "id": "q1",
+      "prompt": "What is the main idea of the passage?",
+      "choices": [
+        "Walking is the only reliable way to stay healthy.",
+        "Walking can support creative thinking as well as physical health.",
+        "Students should walk instead of attending classes.",
+        "Outdoor exercise is always better than indoor exercise."
+      ],
+      "correct": 1,
+      "explanation": "文章从“走路只是锻炼”的常见看法出发，说明走路还能改变思维方式，并引用实验与机制解释，因此主旨是走路对创造力的帮助。",
+      "evidence": [
+        {"paragraph": "p1", "quote": "Walking can also change the way we think, especially when we need to produce new ideas."}
+      ]
+    },
+    {
+      "id": "q2",
+      "prompt": "What did the walking group do in the experiment?",
+      "choices": [
+        "They walked for ten minutes before a brainstorming task.",
+        "They ran a race before answering questions.",
+        "They watched a video about outdoor exercise.",
+        "They discussed their ideas with judges."
+      ],
+      "correct": 0,
+      "explanation": "原文说一组学生在头脑风暴任务前到户外走了十分钟，另一组则安静地坐在房间里。",
+      "evidence": [
+        {"paragraph": "p2", "quote": "One group took a ten-minute walk outside; the other sat quietly in a room."}
+      ]
+    },
+    {
+      "id": "q3",
+      "prompt": "According to the passage, why can walking help ideas appear?",
+      "choices": [
+        "It makes people walk faster than usual.",
+        "It increases blood flow and gives the mind fresh material.",
+        "It removes the need for sleep.",
+        "It makes all tasks easier to finish."
+      ],
+      "correct": 1,
+      "explanation": "第三段列出多个原因：促进血流、打断屏幕干扰、变化景色提供新素材、步伐节奏让注意力得以漫游。",
+      "evidence": [
+        {"paragraph": "p3", "quote": "Walking increases blood flow, including to the brain."}
+      ]
+    },
+    {
+      "id": "q4",
+      "prompt": "What does the author suggest at the end?",
+      "choices": [
+        "Walking a long distance every day.",
+        "Taking a short walk before a demanding mental task.",
+        "Giving up rest when feeling tired.",
+        "Counting steps carefully during study breaks."
+      ],
+      "correct": 1,
+      "explanation": "最后一段建议在写作、计划或学习前进行短距离散步，不需要长途徒步或完美公园，也不应以走路替代休息。",
+      "evidence": [
+        {"paragraph": "p4", "quote": "A short walk before writing, planning or studying can be enough."}
+      ]
+    }
+  ]
+}
