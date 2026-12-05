@@ -17,7 +17,7 @@
 - 设置：字号缩放、阅读分栏偏好、考试日期、每日分钟预算、数据目录、备份与恢复。
 - 数据库：SQLite WAL、增量迁移、幂等交卷、练习断点恢复、在线备份与恢复前快照。
 - 打包：PyInstaller onedir 跨平台 spec、macOS `.app`、Windows exe、Linux 可执行目录、冒烟测试与压缩脚本。
-- CI：Ubuntu / Windows / macOS 三平台测试、打包与 Artifacts。
+- CI：Ubuntu / Windows 测试、打包与 Artifacts；macOS 已在 arm64 实机验证构建。
 
 ### 变更
 - 应用包由根目录单文件改为 `cet_sprint/` 包；版本号升至 `0.2.0`。

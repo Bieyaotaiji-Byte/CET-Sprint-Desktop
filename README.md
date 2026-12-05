@@ -155,7 +155,7 @@ PyInstaller 使用 **onedir** 模式：启动比 onefile 快，内置示范材�
 
 ## 持续集成
 
-[.github/workflows/ci.yml](.github/workflows/ci.yml) 在 Ubuntu、Windows 执行完整测试与打包，macOS 为 best-effort 实验任务（托管运行器不可用时不会阻塞主干）：
+[.github/workflows/ci.yml](.github/workflows/ci.yml) 在 Ubuntu、Windows 执行完整测试与打包。macOS 构建已在 arm64 实机验证；因托管 macOS 运行器不可用，暂不纳入自动矩阵：
 
 1. Python 3.12 安装依赖；
 2. `QT_QPA_PLATFORM=offscreen` 跑完整测试；
@@ -192,7 +192,7 @@ docs/               # 实施计划、内容格式、技术笔记、截图
 ## 已知限制
 
 - 内置听力是 TTS 合成示范，不是真人录音或考试真题；题目、解析与时间轴欢迎继续扩充和复核。
-- 跨平台打包已配置：Ubuntu / Windows 由 CI 覆盖，macOS arm64 已本地完整验证；macOS CI 受托管分钟限制时为实验性任务。
+- 跨平台打包已配置：Ubuntu / Windows 由 CI 覆盖，macOS arm64 已本地完整验证；macOS 托管 CI 因运行器不可用暂未启用。
 - macOS 包未使用 Developer ID 签名与公证，分发时会有 Gatekeeper 提示。
 - 写作 / 翻译为规则化自评与自查，不提供自动语言评分。
 - 不包含云同步、账号体系、在线题库或 AI 批改；这些能力需要网络与后端，和“离线优先”的定位冲突。
