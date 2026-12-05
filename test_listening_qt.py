@@ -3,6 +3,7 @@ import sqlite3
 import tempfile
 import time
 import unittest
+import wave
 from pathlib import Path
 from unittest.mock import patch
 
@@ -15,6 +16,17 @@ except ImportError:
     QApplication=None
 
 from cet_listening import AttemptStore,DEMO,load_deck,show_listening
+
+def make_wav_deck(root,stem,seconds,title):
+    wav_path=root/f'{stem}.wav'
+    with wave.open(str(wav_path),'wb') as wf:
+        wf.setnchannels(1);wf.setsampwidth(2);wf.setframerate(8000)
+        wf.writeframes(b'\x00\x00'*(8000*seconds))
+    obj=json.loads(DEMO.read_text(encoding='utf-8'))
+    obj['title']=title;obj['audio']=wav_path.name
+    deck_path=root/f'{stem}.json'
+    deck_path.write_text(json.dumps(obj),encoding='utf-8')
+    return deck_path,load_deck(deck_path)
 
 @unittest.skipUnless(QApplication,"PySide6 not installed; run again in Qt environment")
 class QtListeningTests(unittest.TestCase):
@@ -137,6 +149,99 @@ class QtListeningTests(unittest.TestCase):
             self.assertIn('无法解码',box.status.text())
             self.assertFalse(box.submit_button.isEnabled())
             self.assertEqual(box.player.mediaStatus(),QMediaPlayer.MediaStatus.InvalidMedia)
+            box.close()
+
+    def test_long_wav_resume_after_shorter_demo_and_same_url_reopen(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);db_path=root/'lis.sqlite3'
+            long_path,long_deck=make_wav_deck(root,'long',60,'长录音续播')
+            with AttemptStore(db_path) as db:
+                db.save_draft(long_deck.key,{0:1},52000,100)
+            box=show_listening(None,db_path);box.show()
+            self.assertTrue(self.wait_until(lambda:box.player.mediaStatus()==QMediaPlayer.MediaStatus.LoadedMedia and box.seek.maximum()>0))
+            self.assertLess(box.seek.maximum(),52000)
+            self.assertTrue(box.set_deck(long_path))
+            self.assertEqual(box.groups[0].checkedId(),1)
+            with AttemptStore(db_path) as db:
+                self.assertEqual(db.load_draft(long_deck.key),({'0':1},52000))
+            self.assertTrue(self.wait_until(lambda:
+                box.player.source()==QUrl.fromLocalFile(str(long_deck.audio))
+                and box.player.mediaStatus()==QMediaPlayer.MediaStatus.LoadedMedia
+                and box.player.isSeekable()
+                and box.player.position()==52000
+                and box.seek.value()==52000))
+            self.assertGreaterEqual(box.seek.maximum(),59000)
+            self.assertFalse(box.player.isPlaying())
+            # Same-URL reopen should restore position cleanly without autoplay.
+            self.assertTrue(box.set_deck(long_path))
+            self.assertTrue(self.wait_until(lambda:
+                box.player.source()==QUrl.fromLocalFile(str(long_deck.audio))
+                and box.player.mediaStatus()==QMediaPlayer.MediaStatus.LoadedMedia
+                and box.player.isSeekable()
+                and box.player.position()==52000
+                and box.seek.value()==52000))
+            self.assertFalse(box.player.isPlaying())
+            box.close()
+            with AttemptStore(db_path) as db:
+                self.assertEqual(db.load_draft(long_deck.key),({'0':1},52000))
+
+    def test_rapid_switch_preserves_drafts_and_reset_submit_bad_audio(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);db_path=root/'lis.sqlite3'
+            path_a,deck_a=make_wav_deck(root,'deck_a',60,'长音频 A')
+            path_b,deck_b=make_wav_deck(root,'deck_b',70,'长音频 B')
+            (root/'bad.ogg').write_bytes(b'not an Ogg stream')
+            bad_obj=json.loads(DEMO.read_text(encoding='utf-8'))
+            bad_obj['title']='坏音频';bad_obj['audio']='bad.ogg'
+            bad_path=root/'bad.json';bad_path.write_text(json.dumps(bad_obj),encoding='utf-8')
+            bad_deck=load_deck(bad_path)
+            with AttemptStore(db_path) as db:
+                db.save_draft(deck_a.key,{0:1},52000,100)
+                db.save_draft(deck_b.key,{1:2},61000,100)
+                db.save_draft(bad_deck.key,{0:0},12000,100)
+            box=show_listening(None,db_path);box.show()
+            self.assertTrue(self.wait_until(lambda:box.player.mediaStatus()==QMediaPlayer.MediaStatus.LoadedMedia and box.seek.maximum()>0))
+            # Rapid A -> B switch before A finishes loading must not overwrite A's draft.
+            self.assertTrue(box.set_deck(path_a))
+            self.assertTrue(box.set_deck(path_b))
+            self.assertTrue(self.wait_until(lambda:
+                box.player.source()==QUrl.fromLocalFile(str(deck_b.audio))
+                and box.player.mediaStatus()==QMediaPlayer.MediaStatus.LoadedMedia
+                and box.player.isSeekable()
+                and box.player.position()==61000
+                and box.seek.value()==61000))
+            self.assertEqual(box.groups[1].checkedId(),2)
+            self.assertFalse(box.player.isPlaying())
+            with AttemptStore(db_path) as db:
+                self.assertEqual(db.load_draft(deck_a.key),({'0':1},52000))
+                self.assertEqual(db.load_draft(deck_b.key),({'1':2},61000))
+            # Clear draft on B resets position and DB draft.
+            box.reset_button.click()
+            self.assertEqual(box.player.position(),0)
+            self.assertEqual(box.seek.value(),0)
+            with AttemptStore(db_path) as db:self.assertIsNone(db.load_draft(deck_b.key))
+            # Bad audio shows error, disables submit/play, and preserves its DB draft.
+            self.assertTrue(box.set_deck(bad_path))
+            self.assertTrue(self.wait_until(lambda:box.audio_error))
+            self.assertFalse(box.play.isEnabled())
+            self.assertFalse(box.submit_button.isEnabled())
+            self.assertEqual(box.seek.value(),0)
+            # Switching from bad audio to A recovers, restores 52000 ms, and submits cleanly.
+            self.assertTrue(box.set_deck(path_a))
+            with AttemptStore(db_path) as db:
+                self.assertEqual(db.load_draft(bad_deck.key),({'0':0},12000))
+            self.assertTrue(self.wait_until(lambda:
+                box.player.source()==QUrl.fromLocalFile(str(deck_a.audio))
+                and box.player.mediaStatus()==QMediaPlayer.MediaStatus.LoadedMedia
+                and box.player.isSeekable()
+                and box.player.position()==52000
+                and box.seek.value()==52000))
+            for g,q in zip(box.groups,deck_a.questions):g.button(q.correct).click()
+            box.submit_button.click()
+            self.assertTrue(hasattr(box,'summary'))
+            with AttemptStore(db_path) as db:
+                self.assertIsNone(db.load_draft(deck_a.key))
+                self.assertEqual(len(db.history(deck_a.key)),1)
             box.close()
 
 if __name__=='__main__':

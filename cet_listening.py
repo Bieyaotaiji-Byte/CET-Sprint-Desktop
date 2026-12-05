@@ -170,6 +170,7 @@ def show_listening(parent,db_path):
             self.setWindowTitle("六级听力精练 · 离线")
             self.setMinimumSize(590,485);self.resize(880,690)
             self.model=None;self.groups=[];self.audio_error=False;self.pending_position=0
+            self.expected_source=QUrl()
             self.player=QMediaPlayer(self);self.output=QAudioOutput(self)
             self.player.setAudioOutput(self.output);self.output.setVolume(.6)
             self.layout=QVBoxLayout(self)
@@ -185,6 +186,7 @@ def show_listening(parent,db_path):
             controls.addWidget(self.speed)
             self.player.durationChanged.connect(self.duration_changed)
             self.player.mediaStatusChanged.connect(self.media_status_changed)
+            self.player.seekableChanged.connect(self.seekable_changed)
             self.player.positionChanged.connect(self.position_changed)
             self.player.playbackStateChanged.connect(lambda *_:self.play.setText("暂停" if self.player.isPlaying() else "播放"))
             self.player.errorOccurred.connect(self.decode_error)
@@ -203,18 +205,33 @@ def show_listening(parent,db_path):
             self.set_deck(DEMO)
         def label(self,text):
             w=QLabel(text);w.setTextFormat(Qt.TextFormat.PlainText);w.setWordWrap(True);return w
-        def duration_changed(self,v): self.seek.setRange(0,min(v,MAX_POSITION))
+        def is_media_ready(self):
+            return (not self.audio_error and not self.expected_source.isEmpty()
+                and self.player.source()==self.expected_source
+                and self.player.mediaStatus() in (QMediaPlayer.MediaStatus.LoadedMedia,QMediaPlayer.MediaStatus.BufferedMedia)
+                and self.player.isSeekable() and self.player.duration()>0)
+        def duration_changed(self,v):
+            if self.player.source()!=self.expected_source: return
+            self.seek.setRange(0,bound_position(v))
+            self.apply_pending_position()
         def media_status_changed(self,status):
+            if self.player.source()!=self.expected_source: return
             if status in (QMediaPlayer.MediaStatus.LoadedMedia,QMediaPlayer.MediaStatus.BufferedMedia):
                 self.apply_pending_position()
+        def seekable_changed(self,seekable):
+            if seekable and self.player.source()==self.expected_source:
+                self.apply_pending_position()
         def position_changed(self,v):
-            if not self.seek.isSliderDown(): self.seek.setValue(v)
+            if self.player.source()==self.expected_source and not self.seek.isSliderDown():
+                self.seek.setValue(bound_position(v,self.seek.maximum()))
         def bounded_position(self):
+            if self.pending_position: return bound_position(self.pending_position)
             return bound_position(self.player.position(),self.seek.maximum() or MAX_POSITION)
         def apply_pending_position(self):
-            if not self.pending_position: return
-            limit=self.seek.maximum() or bound_position(self.player.duration())
+            if not self.pending_position or not self.is_media_ready(): return
+            limit=bound_position(self.player.duration())
             if not limit: return
+            if self.seek.maximum()!=limit: self.seek.setRange(0,limit)
             pos=min(self.pending_position,limit)
             self.player.setPosition(pos);self.seek.setValue(pos);self.pending_position=0
         def save_draft(self):
@@ -248,9 +265,7 @@ def show_listening(parent,db_path):
                 return
             for q,i in usable.items():
                 self.model.choose(q,i);self.groups[q].button(i).setChecked(True)
-            if pos:
-                self.pending_position=pos
-                if self.seek.maximum(): self.apply_pending_position()
+            if pos: self.pending_position=pos
             self.reset_button.setEnabled(True);self.reset_button.show()
             self.status.setText(self.status.text()+" 已恢复未交卷草稿（未自动播放）；点「清除草稿并重开」可放弃。")
         def reset_draft(self):
@@ -269,10 +284,14 @@ def show_listening(parent,db_path):
             self.reset_button.setEnabled(False);self.reset_button.hide()
             self.status.setText("草稿已清除，可重新作答。")
         def seek_audio(self,v):
+            if not self.is_media_ready(): return
+            self.pending_position=0
             self.player.setPosition(v);self.save_draft()
         def choice_made(self,*_): self.save_draft()
         def decode_error(self,*_):
-            self.audio_error=True
+            if self.player.source()!=self.expected_source: return
+            self.audio_error=True;self.pending_position=0
+            self.seek.setRange(0,0);self.seek.setValue(0)
             self.status.setText("音频无法解码。请检查文件后重新打开练习包。")
             self.play.setEnabled(False);self.submit_button.setEnabled(False)
         def toggle(self):
@@ -288,7 +307,11 @@ def show_listening(parent,db_path):
             except ValueError as e:
                 self.status.setText("未打开新练习："+str(e));return False
             self.save_draft()
-            self.player.stop();self.audio_error=False;self.model=Round(deck);self.groups=[];self.pending_position=0
+            self.expected_source=QUrl();self.pending_position=0
+            self.player.stop()
+            if not self.player.source().isEmpty(): self.player.setSource(QUrl())
+            self.seek.setRange(0,0);self.seek.setValue(0)
+            self.audio_error=False;self.model=Round(deck);self.groups=[]
             self.subtitle.setText(deck.title+"  /  "+("原创样题 · 合成语音" if deck.kind=="original" else "本地导入 · 来源待核"))
             self.status.setText("原文与解析在交卷后显示。本模式允许重听与调速。")
             self.block=QWidget();self.questions_layout=QVBoxLayout(self.block)
@@ -315,7 +338,9 @@ def show_listening(parent,db_path):
             self.reset_button.setEnabled(False);self.reset_button.hide()
             self.restore_draft()
             self.play.setEnabled(True);self.submit_button.setEnabled(True)
-            self.player.setSource(QUrl.fromLocalFile(str(deck.audio)))
+            self.expected_source=QUrl.fromLocalFile(str(deck.audio))
+            self.player.setSource(self.expected_source)
+            self.apply_pending_position()
             return True
         def submit(self):
             if not self.model or self.audio_error:return
@@ -332,7 +357,7 @@ def show_listening(parent,db_path):
             except sqlite3.Error:
                 self.model.report=None
                 self.status.setText("暂未保存，答案仍保留；检查本地存储后可重试交卷。");return
-            self.player.pause()
+            self.pending_position=0;self.player.pause()
             q=self.model.deck.questions
             self.summary=self.label(f"练习成绩 {result.correct}/{result.total}（非官方成绩）")
             self.questions_layout.addWidget(self.summary)
