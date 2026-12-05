@@ -128,7 +128,7 @@ pip install -r requirements-dev.txt
 QT_QPA_PLATFORM=offscreen python -m pytest -q
 ```
 
-测试覆盖内容校验与幂等导入、单层/双层数据目录保护与显式切换（保护原句 `sentence`/`material_id` 与阅读进度、不自动合并覆写）、旧库（含 `listening_drafts`）只读无损迁移、备份恢复、会话恢复、同 URL 严格/助学切换续播与晚到 `0` 防护、坏音频切回正常包恢复与迟到错误隔离、重复交卷、计划生成、统计口径、主导航、阅读分栏与窄窗单栏、听力提示、写作侧栏滚动、翻译信息点勾选与设置持久化。当前为 **40 项通过**（路径测试通过局部 mock `QStandardPaths.writableLocation` 跨平台覆盖单层/双层目录与环境覆盖，并模拟只读 `OSError`/`sqlite3.Error` 验证切库失败回退）。
+测试覆盖内容校验与幂等导入、单层/双层数据目录保护与显式切换（保护原句 `sentence`/`material_id` 与阅读进度、不自动合并覆写）、旧库（含 `listening_drafts`）只读无损迁移、备份恢复、会话恢复、同 URL 严格/助学切换续播与晚到 `0` 防护、坏音频切回正常包恢复与迟到错误隔离、重复交卷、计划生成、统计口径、主导航、阅读分栏与窄窗单栏、听力提示、写作侧栏滚动、翻译信息点勾选与设置持久化。当前为 **43 项通过**（路径测试通过局部 mock `QStandardPaths.writableLocation` 跨平台覆盖单层/双层目录与环境覆盖，模拟只读 `OSError`/`sqlite3.Error` 验证切库失败回退，并覆盖 Linux 打包产物的 `readelf` 导入 `GLIBC` 版本校验）。
 
 macOS 上如果 Qt 平台插件被云同步工具标记为隐藏文件，可能导致 `Could not find the Qt platform plugin "cocoa"`。测试夹具会自动复制插件规避；手动运行时执行：
 
@@ -143,7 +143,7 @@ pip install -r requirements-dev.txt
 python packaging/build.py
 ```
 
-脚本会：在临时目录构建（避免云同步目录的扩展属性破坏 macOS 签名）→ 清理 xattr → ad-hoc 签名 → 运行 `--smoke-test` → 生成压缩包到 `dist/`。
+脚本会：在临时目录构建（避免云同步目录的扩展属性破坏 macOS 签名）→ Linux 下用 `readelf -W --dyn-syms` 检查包内所有 ELF 的导入（`UND`）`GLIBC` 符号版本不高于 `2.39`（对应 Ubuntu 24.04 LTS 基线）→ macOS 下清理 xattr 并 ad-hoc 签名 → 在非源码目录运行 `--smoke-test` → 生成压缩包到 `dist/`。
 
 | 平台 | 产物 |
 | --- | --- |
@@ -155,14 +155,16 @@ PyInstaller 使用 **onedir** 模式：启动比 onefile 快，内置示范材�
 
 ## 持续集成
 
-[.github/workflows/ci.yml](.github/workflows/ci.yml) 在 Ubuntu、Windows 执行完整测试与打包。macOS 构建已在 arm64 实机验证；因托管 macOS 运行器不可用，暂不纳入自动矩阵：
+[.github/workflows/ci.yml](.github/workflows/ci.yml) 将 Linux 测试与打包运行器固定为 `ubuntu-24.04`（不跟随已迁移至 Ubuntu 26.04 / glibc 2.43 的 `ubuntu-latest`，避免随包系统库引入高于 2.39 的 `GLIBC` 依赖），同时保留 `windows-latest`：
 
-1. Python 3.12 安装依赖；
-2. `QT_QPA_PLATFORM=offscreen` 跑完整测试；
-3. 构建对应平台安装包并运行冒烟测试；
-4. 上传 Artifacts。
+1. Linux 安装 Qt 与多媒体运行库（`libegl1`、`libgl1`、`libxkbcommon-x11-0`、`libdbus-1-3`、`libpulse0`、`libva-drm2`）；
+2. Python 3.12 安装依赖并在 `QT_QPA_PLATFORM=offscreen` 下执行完整单测；
+3. 运行 `python packaging/build.py` 完成打包、Linux ELF 导入 `GLIBC <= 2.39` 校验与非源码目录 `--smoke-test`；
+4. 上传 Artifacts（`CET-Sprint-ubuntu-24.04`、`CET-Sprint-windows-latest`）。
 
-CI 通过代表 Ubuntu / Windows 的可运行性；macOS 已在 arm64 实机完成构建与音频 smoke，正式发布前仍建议在真实 Windows / Linux 桌面各做一次人工验收。
+**目标基线与实测区分**：
+- **目标兼容基线**：Linux x86_64 以 Ubuntu 24.04 LTS（`glibc 2.39`）为最低构建基线，面向 `glibc >= 2.39` 的桌面发行版（如 Ubuntu 24.04+、Debian 13 等）；Windows 面向 x86_64。
+- **实际测试范围**：CI 仅代表 `ubuntu-24.04` 与 `windows-latest` 在 `QT_QPA_PLATFORM=offscreen` 下的自动化单测、ELF 符号校验与打包冒烟结果；macOS arm64 实机验证仅对应早期预览版本，本次改动尚未重测（托管运行器暂不纳入自动矩阵）。不承诺未实测的发行版、ARM Linux 或未完成真机桌面验收的环境；正式发布前仍需取同一提交的 CI 产物在目标 Linux / Windows 主机做断网独立目录验收。
 
 ## 设计取舍
 
@@ -192,7 +194,7 @@ docs/               # 实施计划、内容格式、技术笔记、截图
 ## 已知限制
 
 - 内置听力是 TTS 合成示范，不是真人录音或考试真题；题目、解析与时间轴欢迎继续扩充和复核。
-- 跨平台打包已配置：Ubuntu / Windows 由 CI 覆盖，macOS arm64 已本地完整验证；macOS 托管 CI 因运行器不可用暂未启用。
+- 跨平台打包与基线限制：Linux CI 固定在 `ubuntu-24.04`（glibc 2.39 基线）构建，不支持 `glibc < 2.39` 的更旧发行版；Windows 由 `windows-latest` CI 覆盖；macOS arm64 仅早期预览版本有本地验证（本次尚未重测）。非实测发行版与真机桌面音频输出以目标主机实测为准。
 - macOS 包未使用 Developer ID 签名与公证，分发时会有 Gatekeeper 提示。
 - 写作 / 翻译为规则化自评与自查，不提供自动语言评分。
 - 不包含云同步、账号体系、在线题库或 AI 批改；这些能力需要网络与后端，和“离线优先”的定位冲突。
