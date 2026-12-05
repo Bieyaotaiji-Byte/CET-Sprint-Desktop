@@ -312,21 +312,78 @@ class MainWindow(QWidget):
         self.pages["practice"].refresh()
         self.pages["library"].refresh()
 
-    def switch_data_root(self, target: Path) -> None:
+    def _flush_active_sessions(self) -> None:
+        practice = self.pages["practice"]
+        if practice.panels["reading"].material:
+            practice.panels["reading"]._save_progress()
+        if practice.panels["listening"].session:
+            practice.panels["listening"]._save()
+        if practice.panels["writing"].session:
+            practice.panels["writing"]._save()
+        if practice.panels["translation"].session:
+            practice.panels["translation"]._save()
+
+    def _reset_active_sessions(self) -> None:
+        practice = self.pages["practice"]
+        for key in ("listening", "reading", "writing", "translation"):
+            practice.panels[key].reset_session()
+
+    def switch_data_root(self, target: Path) -> bool:
+        import sqlite3
+
         target = Path(target)
         if target == self.data_dir:
-            return
+            return True
         roots = dual_data_roots(self.data_dir) or dual_data_roots(target)
+        new_db: Database | None = None
+        try:
+            dirs = ensure_data_dirs(target)
+            new_db = Database(dirs["root"] / "study.sqlite3")
+            new_db.conn.execute("BEGIN IMMEDIATE")
+            new_db.conn.rollback()
+        except (OSError, sqlite3.Error) as exc:
+            if new_db is not None:
+                new_db.close()
+            QMessageBox.warning(
+                self,
+                "切换数据目录失败",
+                f"无法打开或写入目标数据目录：\n{target}\n\n原因：{exc}\n\n已保留当前数据目录与未交卷草稿。",
+            )
+            return False
+
+        try:
+            self._flush_active_sessions()
+        except (OSError, sqlite3.Error) as exc:
+            new_db.close()
+            QMessageBox.warning(
+                self,
+                "保存当前草稿失败",
+                f"切换前无法保存当前未交卷草稿：\n{exc}\n\n已取消切换并保留当前数据目录与会话。",
+            )
+            return False
+
         if roots is not None:
             canonical, nested = roots
             choice = "nested" if target == nested else "canonical"
-            save_active_data_root(canonical, choice)
-        self.db.close()
-        dirs = ensure_data_dirs(target)
+            try:
+                save_active_data_root(canonical, choice)
+            except OSError as exc:
+                new_db.close()
+                QMessageBox.warning(
+                    self,
+                    "保存数据目录选择失败",
+                    f"无法保存目录选择记录：\n{canonical}\n\n原因：{exc}\n\n已保留当前数据目录与未交卷草稿。",
+                )
+                return False
+
+        self._reset_active_sessions()
+        old_db = self.db
+        self.db = new_db
         self.data_dir = dirs["root"]
         self.content_dir = dirs["content"]
         self.dual_roots = dual_data_roots(self.data_dir)
-        self.db = Database(self.data_dir / "study.sqlite3")
+        old_db.close()
+
         self.level = self.db.get_setting("level", "CET6") if self.db.get_setting("level", "CET6") in {"CET4", "CET6"} else "CET6"
         self.exam_date = self.db.get_setting("exam_date", "2026-12-12")
         self.daily_minutes = int(self.db.get_setting("daily_minutes", "60"))
@@ -337,7 +394,7 @@ class MainWindow(QWidget):
         for page in self.pages.values():
             if hasattr(page, "refresh"):
                 page.refresh()
-
+        return True
     def restore_backup(self, path: str) -> None:
         try:
             self.db.close()

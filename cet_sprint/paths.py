@@ -47,11 +47,33 @@ def read_active_data_root(canonical: Path) -> str:
 
 
 def save_active_data_root(canonical: Path, choice: str) -> Path:
+    import tempfile
+
     if choice not in ("canonical", "nested"):
         raise ValueError("choice must be 'canonical' or 'nested'")
     canonical = Path(canonical)
     canonical.mkdir(parents=True, exist_ok=True)
-    (canonical / ACTIVE_ROOT_FILE).write_text(choice + "\n", encoding="utf-8")
+    target = canonical / ACTIVE_ROOT_FILE
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=str(canonical),
+            prefix=f"{ACTIVE_ROOT_FILE}.",
+            delete=False,
+        ) as handle:
+            tmp_path = Path(handle.name)
+            handle.write(choice + "\n")
+            handle.flush()
+        os.replace(tmp_path, target)
+    except BaseException:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise
     return canonical / APP_NAME if choice == "nested" else canonical
 
 

@@ -16,7 +16,7 @@ from .ui.main_window import MainWindow
 from .ui.theme import apply_theme
 
 
-def _choose_dual_root(canonical: Path, nested: Path) -> Path:
+def _choose_dual_root(canonical: Path, nested: Path) -> tuple[str, Path] | None:
     box = QMessageBox()
     box.setWindowTitle("发现两处本地数据目录")
     box.setIcon(QMessageBox.Icon.Information)
@@ -28,33 +28,73 @@ def _choose_dual_root(canonical: Path, nested: Path) -> Path:
     )
     use_canonical = box.addButton("使用单层目录", QMessageBox.ButtonRole.AcceptRole)
     use_nested = box.addButton("使用双层目录", QMessageBox.ButtonRole.ActionRole)
+    cancel = box.addButton("取消退出", QMessageBox.ButtonRole.RejectRole)
+    box.setEscapeButton(cancel)
     box.setDefaultButton(use_canonical)
     box.exec()
-    choice = "nested" if box.clickedButton() is use_nested else "canonical"
-    return save_active_data_root(canonical, choice)
+    clicked = box.clickedButton()
+    if clicked is use_canonical:
+        return ("canonical", canonical)
+    if clicked is use_nested:
+        return ("nested", nested)
+    return None
 
 
 def create_app(
     data_dir: str | Path | None = None,
     prompt_dual_root: bool = False,
-) -> tuple[QApplication, MainWindow]:
+) -> tuple[QApplication, MainWindow | None]:
     app = QApplication.instance() or QApplication(sys.argv[:1])
     app.setOrganizationName("")
     app.setApplicationName(APP_NAME)
     app.setApplicationDisplayName("四六级冲刺")
+    pending_choice: tuple[Path, str] | None = None
     if data_dir:
         root = Path(data_dir)
     else:
         roots = dual_data_roots() if prompt_dual_root and not os.environ.get("CET_SPRINT_DATA_DIR") else None
         if roots is not None and not read_active_data_root(roots[0]):
-            root = _choose_dual_root(roots[0], roots[1])
+            picked = _choose_dual_root(roots[0], roots[1])
+            if picked is None:
+                return app, None
+            choice, root = picked
+            pending_choice = (roots[0], choice)
         else:
             root = default_data_dir()
-    probe = Database(root / "study.sqlite3")
-    scale = float(probe.get_setting("font_scale", "1.0"))
-    probe.close()
-    apply_theme(app, scale)
-    window = MainWindow(root)
+    import sqlite3
+
+    try:
+        probe = Database(root / "study.sqlite3")
+        try:
+            probe.conn.execute("BEGIN IMMEDIATE")
+            probe.conn.rollback()
+            scale = float(probe.get_setting("font_scale", "1.0"))
+        finally:
+            probe.close()
+        apply_theme(app, scale)
+        window = MainWindow(root)
+    except (OSError, sqlite3.Error) as exc:
+        if prompt_dual_root:
+            QMessageBox.critical(
+                None,
+                "无法打开数据目录",
+                f"无法打开或写入选定的数据目录：\n{root}\n\n原因：{exc}\n\n未写入目录选择标记，也不会自动打开另一目录。",
+            )
+            return app, None
+        raise
+    if pending_choice is not None:
+        try:
+            save_active_data_root(pending_choice[0], pending_choice[1])
+        except OSError as exc:
+            window.close()
+            if prompt_dual_root:
+                QMessageBox.warning(
+                    None,
+                    "保存数据目录选择失败",
+                    f"无法保存目录选择记录：\n{pending_choice[0]}\n\n原因：{exc}\n\n应用将退出，未写入错误标记。",
+                )
+                return app, None
+            raise
     return app, window
 
 
@@ -88,6 +128,7 @@ def smoke_test() -> int:
     """Offscreen smoke test used by CI and packaging checks."""
     with tempfile.TemporaryDirectory() as tmp:
         app, window = create_app(tmp)
+        assert window is not None
         app.processEvents()
         assert window.isVisible() or not window.isVisible()
         window.show()
@@ -118,6 +159,8 @@ def main() -> int:
     if "--smoke-test" in sys.argv:
         return smoke_test()
     app, window = create_app(prompt_dual_root=True)
+    if window is None:
+        return 0
     window.show()
     app.exec()
     return 0

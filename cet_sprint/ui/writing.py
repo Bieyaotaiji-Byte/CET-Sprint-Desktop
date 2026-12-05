@@ -315,11 +315,16 @@ class WritingPanel(QWidget):
         self.sample_card.body.addWidget(label(f"量表维度：{rubric}", "muted"))
         self.sample_card.show()
 
-    def _close(self) -> None:
-        self._save()
+    def reset_session(self) -> None:
         self._timer.stop()
         self._save_timer.stop()
         self.session = None
         self.material = None
+        self.result = None
+        self.review_mode = False
         self.stack.setCurrentWidget(self.list_page)
+
+    def _close(self) -> None:
+        self._save()
+        self.reset_session()
         self.refresh()

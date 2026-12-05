@@ -299,12 +299,14 @@ def test_dual_root_settings_notice_and_lossless_switch(qtbot, tmp_path, monkeypa
     from cet_sprint.db import Database
     from cet_sprint.paths import default_data_dir
 
-    xdg = tmp_path / "xdg"
-    canonical = xdg / "CET Sprint"
+    from PySide6.QtCore import QStandardPaths
+
+    app_root = tmp_path / "app_root"
+    canonical = app_root / "CET Sprint"
     nested = canonical / "CET Sprint"
     canonical.mkdir(parents=True)
     nested.mkdir(parents=True)
-    monkeypatch.setenv("XDG_DATA_HOME", str(xdg))
+    monkeypatch.setattr(QStandardPaths, "writableLocation", lambda _loc: str(canonical))
     monkeypatch.delenv("CET_SPRINT_DATA_DIR", raising=False)
 
     db_can = Database(canonical / "study.sqlite3")
@@ -339,4 +341,276 @@ def test_dual_root_settings_notice_and_lossless_switch(qtbot, tmp_path, monkeypa
     assert card["sentence"] == "Keep sentence intact."
     assert card["material_id"] == "reading-quiet-boredom"
     assert window.db.reading_progress("reading-quiet-boredom")["last_question"] == 2
+    window.close()
+
+
+def test_dual_root_startup_cancel_and_explicit_choice(tmp_path, monkeypatch):
+    import hashlib
+    import sqlite3
+    from PySide6.QtCore import QStandardPaths
+    from PySide6.QtWidgets import QMessageBox
+    import cet_sprint.app as app_mod
+    from cet_sprint.db import Database
+    from cet_sprint.paths import ACTIVE_ROOT_FILE, read_active_data_root
+
+    app_root = tmp_path / "app_root"
+    canonical = app_root / "CET Sprint"
+    nested = canonical / "CET Sprint"
+    canonical.mkdir(parents=True)
+    nested.mkdir(parents=True)
+    monkeypatch.setattr(QStandardPaths, "writableLocation", lambda _loc: str(canonical))
+    monkeypatch.delenv("CET_SPRINT_DATA_DIR", raising=False)
+
+    db_can = Database(canonical / "study.sqlite3")
+    db_can.close()
+    db_nes = Database(nested / "study.sqlite3")
+    db_nes.close()
+
+    can_sha = hashlib.sha256((canonical / "study.sqlite3").read_bytes()).hexdigest()
+    nes_sha = hashlib.sha256((nested / "study.sqlite3").read_bytes()).hexdigest()
+
+    # 1) Closing / pressing Escape / clicking Cancel must exit cleanly without writing marker or opening any DB.
+    for mode in ("close_none", "cancel_button"):
+        opened = []
+        orig_db = app_mod.Database
+
+        def _spy_db(path):
+            opened.append(path)
+            return orig_db(path)
+
+        def _fake_exec(self):
+            if mode == "cancel_button":
+                for btn in self.buttons():
+                    if self.buttonRole(btn) == QMessageBox.ButtonRole.RejectRole:
+                        btn.click()
+                        break
+            return 0
+
+        monkeypatch.setattr(app_mod, "Database", _spy_db)
+        monkeypatch.setattr(QMessageBox, "exec", _fake_exec)
+        _app, window = app_mod.create_app(prompt_dual_root=True)
+        assert window is None
+        assert opened == []
+        assert not (canonical / ACTIVE_ROOT_FILE).exists()
+        assert hashlib.sha256((canonical / "study.sqlite3").read_bytes()).hexdigest() == can_sha
+        assert hashlib.sha256((nested / "study.sqlite3").read_bytes()).hexdigest() == nes_sha
+        monkeypatch.setattr(app_mod, "Database", orig_db)
+
+    # 2) Explicit choice that fails to open SQLite shows clear error, exits cleanly, and writes NO marker.
+    def _pick_nested(self):
+        for btn in self.buttons():
+            if "双层" in btn.text():
+                btn.click()
+                break
+        return 0
+
+    alerts = []
+    monkeypatch.setattr(QMessageBox, "exec", _pick_nested)
+    monkeypatch.setattr(QMessageBox, "critical", lambda _p, title, text: alerts.append(("critical", title, text)))
+    monkeypatch.setattr(QMessageBox, "warning", lambda _p, title, text: alerts.append(("warning", title, text)))
+    orig_db = app_mod.Database
+
+    def _fail_db(_path):
+        raise sqlite3.OperationalError("simulated unreadable db")
+
+    monkeypatch.setattr(app_mod, "Database", _fail_db)
+    try:
+        _app, window = app_mod.create_app(prompt_dual_root=True)
+        assert window is None
+        assert len(alerts) == 1 and alerts[0][0] == "critical"
+        assert not (canonical / ACTIVE_ROOT_FILE).exists()
+    finally:
+        monkeypatch.setattr(app_mod, "Database", orig_db)
+
+    # 2b) Marker write failure closes window, shows warning, exits cleanly, and leaves NO marker.
+    orig_save = app_mod.save_active_data_root
+    monkeypatch.setattr(app_mod, "save_active_data_root", lambda _c, _ch: (_ for _ in ()).throw(PermissionError("marker denied")))
+    try:
+        _app, window = app_mod.create_app(prompt_dual_root=True)
+        assert window is None
+        assert len(alerts) == 2 and alerts[1][0] == "warning"
+        assert not (canonical / ACTIVE_ROOT_FILE).exists()
+    finally:
+        monkeypatch.setattr(app_mod, "save_active_data_root", orig_save)
+
+    # 3) Explicit choice that opens cleanly persists .active_data_root after opening.
+    _app, window = app_mod.create_app(prompt_dual_root=True)
+    assert window is not None
+    try:
+        assert window.data_dir == nested
+        assert read_active_data_root(canonical) == "nested"
+    finally:
+        window.close()
+
+
+def test_switch_data_root_failures_preserve_current_db_draft_and_marker(qtbot, tmp_path, monkeypatch):
+    import sqlite3
+    from PySide6.QtCore import QStandardPaths
+    from PySide6.QtWidgets import QMessageBox
+    import cet_sprint.ui.main_window as mw_mod
+    from cet_sprint.db import Database
+    from cet_sprint.paths import ACTIVE_ROOT_FILE
+
+    app_root = tmp_path / "app_root"
+    canonical = app_root / "CET Sprint"
+    nested = canonical / "CET Sprint"
+    canonical.mkdir(parents=True)
+    nested.mkdir(parents=True)
+    monkeypatch.setattr(QStandardPaths, "writableLocation", lambda _loc: str(canonical))
+    monkeypatch.delenv("CET_SPRINT_DATA_DIR", raising=False)
+
+    wav10 = canonical / "clip10.wav"
+    _write_wav(wav10, 10)
+    db_can = Database(canonical / "study.sqlite3")
+    db_can.close()
+    db_nes = Database(nested / "study.sqlite3")
+    db_nes.close()
+
+    window = MainWindow(canonical)
+    qtbot.addWidget(window)
+    window.show()
+    window.db.upsert_material(
+        {
+            "id": "mat-keep",
+            "kind": "listening",
+            "level": "CET6",
+            "title": "Keep Draft",
+            "audio_path": str(wav10),
+            "duration_ms": 10000,
+            "questions": [
+                {"id": "kq1", "ordinal": 0, "prompt": "Q1", "choices": ["A", "B"], "correct": 1, "explanation": "ok"}
+            ],
+        }
+    )
+    aid = window.db.create_attempt("mat-keep", "listening", "assisted", "CET6", 1)
+    window.db.save_draft(aid, {"answers": {"0": 1}, "position_ms": 7000, "text": "", "current_index": 0})
+    window.open_material("listening", "mat-keep", mode="assisted")
+    qtbot.wait(80)
+
+    warnings = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda _p, title, text: warnings.append((title, text)))
+
+    # A) Target dir unwritable (OSError)
+    orig_ensure = mw_mod.ensure_data_dirs
+    monkeypatch.setattr(mw_mod, "ensure_data_dirs", lambda _p: (_ for _ in ()).throw(PermissionError("read-only dir")))
+    assert window.switch_data_root(nested) is False
+    monkeypatch.setattr(mw_mod, "ensure_data_dirs", orig_ensure)
+
+    # B) Target SQLite fails to open / write (sqlite3.Error)
+    orig_db_cls = mw_mod.Database
+    monkeypatch.setattr(mw_mod, "Database", lambda _p: (_ for _ in ()).throw(sqlite3.OperationalError("readonly db")))
+    assert window.switch_data_root(nested) is False
+    monkeypatch.setattr(mw_mod, "Database", orig_db_cls)
+
+    # C) Saving .active_data_root marker fails (OSError)
+    orig_save = mw_mod.save_active_data_root
+    monkeypatch.setattr(mw_mod, "save_active_data_root", lambda _c, _ch: (_ for _ in ()).throw(PermissionError("marker denied")))
+    assert window.switch_data_root(nested) is False
+    monkeypatch.setattr(mw_mod, "save_active_data_root", orig_save)
+
+    assert len(warnings) == 3
+    assert window.data_dir == canonical
+    assert not (canonical / ACTIVE_ROOT_FILE).exists()
+    # Original DB connection remains open & writable, and listening draft is intact.
+    window.db.set_setting("still_writable", "yes")
+    assert window.db.get_setting("still_writable") == "yes"
+    unfinished = window.db.unfinished_attempt("mat-keep")
+    assert unfinished is not None
+    assert window.pages["practice"].panels["listening"].session.position_ms == 7000
+    window.close()
+
+
+def test_switch_data_root_active_sessions_isolated_and_flush_failure_aborts(qtbot, tmp_path, monkeypatch):
+    import sqlite3
+    from PySide6.QtCore import QStandardPaths
+    from PySide6.QtWidgets import QMessageBox
+    from cet_sprint.db import Database
+    from cet_sprint.paths import ACTIVE_ROOT_FILE
+
+    app_root = tmp_path / "app_root"
+    canonical = app_root / "CET Sprint"
+    nested = canonical / "CET Sprint"
+    canonical.mkdir(parents=True)
+    nested.mkdir(parents=True)
+    monkeypatch.setattr(QStandardPaths, "writableLocation", lambda _loc: str(canonical))
+    monkeypatch.delenv("CET_SPRINT_DATA_DIR", raising=False)
+
+    # Seed nested with an empty valid DB first (demo materials will be seeded only when opened).
+    db_nes = Database(nested / "study.sqlite3")
+    db_nes.close()
+
+    window = MainWindow(canonical)
+    qtbot.addWidget(window)
+    window.show()
+    qtbot.wait(100)
+
+    # Open active sessions in ALL four practice panels on canonical.
+    window.open_material("listening", "listening-urban-trees", mode="assisted")
+    qtbot.wait(80)
+    listening = window.pages["practice"].panels["listening"]
+    listening.blocks[0].group.button(0).click()
+    assert listening.session is not None and listening._save_timer.isActive()
+
+    window.open_material("reading", "reading-quiet-boredom", mode="assisted")
+    qtbot.wait(50)
+    reading = window.pages["practice"].panels["reading"]
+    reading.session.select(0, 1)
+
+    window.open_material("writing", "writing-failure-learning", mode="assisted")
+    qtbot.wait(50)
+    writing = window.pages["practice"].panels["writing"]
+    writing.editor.setPlainText("Canonical writing draft.")
+    assert writing._timer.isActive() and writing._save_timer.isActive()
+
+    window.open_material("translation", "translation-city-study", mode="assisted")
+    qtbot.wait(50)
+    translation = window.pages["practice"].panels["translation"]
+    translation.editor.setPlainText("Canonical translation draft.")
+    assert translation._timer.isActive() and translation._save_timer.isActive()
+
+    # 1) Flush failure while saving old drafts must abort switch and keep old DB/sessions usable.
+    warnings = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda _p, title, text: warnings.append((title, text)))
+    orig_lis_save = listening.session.save
+    monkeypatch.setattr(listening.session, "save", lambda *a, **kw: (_ for _ in ()).throw(sqlite3.OperationalError("disk full")))
+    assert window.switch_data_root(nested) is False
+    monkeypatch.setattr(listening.session, "save", orig_lis_save)
+    assert len(warnings) == 1
+    assert window.data_dir == canonical
+    assert listening.session is not None
+    assert not (canonical / ACTIVE_ROOT_FILE).exists()
+
+    # 2) Successful switch flushes old drafts to canonical, resets all 4 panels/timers, and prevents cross-write to nested.
+    assert window.switch_data_root(nested) is True
+    assert window.data_dir == nested
+    for panel in (listening, reading, writing, translation):
+        assert panel.session is None
+        assert panel.material is None
+        assert not panel._save_timer.isActive()
+        assert panel.stack.currentWidget() is panel.list_page
+    assert not writing._timer.isActive()
+    assert not translation._timer.isActive()
+
+    # Calling listening._save() after switch must NOT raise sqlite3.ProgrammingError.
+    listening._save()
+
+    # Old drafts exist in canonical, and nested has ZERO cross-written drafts from canonical.
+    with Database(canonical / "study.sqlite3") as check_can:
+        assert check_can.unfinished_attempt("listening-urban-trees") is not None
+        assert check_can.unfinished_attempt("reading-quiet-boredom") is not None
+        assert check_can.unfinished_attempt("writing-failure-learning") is not None
+        assert check_can.unfinished_attempt("translation-city-study") is not None
+    assert window.db.unfinished_attempt("listening-urban-trees") is None
+    assert window.db.unfinished_attempt("reading-quiet-boredom") is None
+    assert window.db.unfinished_attempt("writing-failure-learning") is None
+    assert window.db.unfinished_attempt("translation-city-study") is None
+
+    # 3) Next listening session on nested works, saves cleanly, and closing window raises no error.
+    window._load_demo()
+    window.open_material("listening", "listening-urban-trees", mode="assisted")
+    qtbot.wait(80)
+    assert listening.session is not None
+    listening.blocks[0].group.button(1).click()
+    listening._save()
+    assert window.db.unfinished_attempt("listening-urban-trees") is not None
     window.close()

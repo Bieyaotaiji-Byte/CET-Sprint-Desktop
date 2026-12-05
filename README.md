@@ -100,7 +100,7 @@ QT_QPA_PLATFORM=offscreen python -m cet_sprint --smoke-test
 
 ### 数据目录
 
-默认使用系统单层应用数据目录（与旧版一致；若仅在旧 0.2.0 双层 `CET Sprint/CET Sprint` 目录已有数据，会自动沿用而不隐藏；若单层与双层目录同时存在，应用**不会自动合并或覆写任意数据库**，而是明确提示并在「设置 → 数据」提供无损切换，也可通过 `CET_SPRINT_DATA_DIR` 显式指定）：
+默认使用系统单层应用数据目录（与旧版一致；若仅在旧 0.2.0 双层 `CET Sprint/CET Sprint` 目录已有数据，会自动沿用而不隐藏；若单层与双层目录同时存在，应用**不会自动合并或覆写任意数据库**——启动时明确询问，关闭/按 `Esc`/取消将直接退出且不写入选择标记也不打开任一库；仅在明确选择且目标库成功打开后以原子替换写入 `.active_data_root`（若打开目标库或写标记失败则明确提示并干净退出，不启用错误库）。在「设置 → 数据」切库时会先校验目标库可打开且可写、再保存当前全部活跃练习草稿并原子写入选择标记，任一步失败均中止切换并保留原库、原标记与活跃会话；切库成功后清空听力/阅读/写作/翻译旧会话与计时器并退回列表，防止旧草稿串写新库；也可随时通过 `CET_SPRINT_DATA_DIR` 显式指定）：
 
 - macOS：`~/Library/Application Support/CET Sprint`
 - Windows：`%APPDATA%\CET Sprint`
@@ -128,7 +128,7 @@ pip install -r requirements-dev.txt
 QT_QPA_PLATFORM=offscreen python -m pytest -q
 ```
 
-测试覆盖内容校验与幂等导入、单层/双层数据目录保护与显式切换（保护原句 `sentence`/`material_id` 与阅读进度、不自动合并覆写）、旧库（含 `listening_drafts`）只读无损迁移、备份恢复、会话恢复、同 URL 严格/助学切换续播与晚到 `0` 防护、坏音频切回正常包恢复与迟到错误隔离、重复交卷、计划生成、统计口径、主导航、阅读分栏与窄窗单栏、听力提示、写作侧栏滚动、翻译信息点勾选与设置持久化。当前为 **36 项通过**。
+测试覆盖内容校验与幂等导入、单层/双层数据目录保护与显式切换（保护原句 `sentence`/`material_id` 与阅读进度、不自动合并覆写）、旧库（含 `listening_drafts`）只读无损迁移、备份恢复、会话恢复、同 URL 严格/助学切换续播与晚到 `0` 防护、坏音频切回正常包恢复与迟到错误隔离、重复交卷、计划生成、统计口径、主导航、阅读分栏与窄窗单栏、听力提示、写作侧栏滚动、翻译信息点勾选与设置持久化。当前为 **40 项通过**（路径测试通过局部 mock `QStandardPaths.writableLocation` 跨平台覆盖单层/双层目录与环境覆盖，并模拟只读 `OSError`/`sqlite3.Error` 验证切库失败回退）。
 
 macOS 上如果 Qt 平台插件被云同步工具标记为隐藏文件，可能导致 `Could not find the Qt platform plugin "cocoa"`。测试夹具会自动复制插件规避；手动运行时执行：
 

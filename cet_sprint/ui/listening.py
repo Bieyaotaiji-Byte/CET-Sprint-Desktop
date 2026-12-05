@@ -899,15 +899,23 @@ class ListeningPanel(QWidget):
         self.session.set_position(self._effective_position())
         self.session.save()
 
-    def _close(self) -> None:
-        self._save()
+    def reset_session(self) -> None:
         self._save_timer.stop()
         self._expected_source = QUrl()
         self._cancel_pending_restore()
         self._last_position = 0
+        self.audio_error = False
         if self.player is not None:
             self.player.stop()
+            if not self.player.source().isEmpty():
+                self.player.setSource(QUrl())
         self.session = None
         self.material = None
+        self.result = None
+        self.review_mode = False
         self.stack.setCurrentWidget(self.list_page)
+
+    def _close(self) -> None:
+        self._save()
+        self.reset_session()
         self.refresh()

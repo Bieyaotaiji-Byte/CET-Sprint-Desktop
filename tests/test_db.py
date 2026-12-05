@@ -137,19 +137,21 @@ def test_reading_progress_roundtrip(db):
 
 def test_default_data_dir_single_layer_env_override_and_dual_root_protection(tmp_path, monkeypatch):
     import hashlib
-    from PySide6.QtWidgets import QApplication
+    from PySide6.QtCore import QStandardPaths
     from cet_sprint.paths import default_data_dir, dual_data_roots, save_active_data_root
 
-    app = QApplication.instance() or QApplication([])
-    xdg = tmp_path / "xdg"
-    xdg.mkdir()
-    monkeypatch.setenv("XDG_DATA_HOME", str(xdg))
+    app_root = tmp_path / "app_root"
+    canonical = app_root / "CET Sprint"
+    nested = canonical / "CET Sprint"
     monkeypatch.delenv("CET_SPRINT_DATA_DIR", raising=False)
-    app.setOrganizationName("CET Sprint")
-    app.setApplicationName("CET Sprint")
 
-    # Fresh default collapses duplicate CET Sprint/CET Sprint to single layer.
-    canonical = xdg / "CET Sprint"
+    # Qt returning single-layer AppDataLocation resolves to canonical.
+    monkeypatch.setattr(QStandardPaths, "writableLocation", lambda _loc: str(canonical))
+    assert default_data_dir() == canonical
+    assert dual_data_roots() is None
+
+    # Qt returning double-layer AppDataLocation collapses to single-layer canonical.
+    monkeypatch.setattr(QStandardPaths, "writableLocation", lambda _loc: str(nested))
     assert default_data_dir() == canonical
     assert dual_data_roots() is None
 
@@ -161,7 +163,6 @@ def test_default_data_dir_single_layer_env_override_and_dual_root_protection(tmp
     monkeypatch.delenv("CET_SPRINT_DATA_DIR", raising=False)
 
     # Data written only in 0.2.0 double-nested layout is not silently hidden.
-    nested = canonical / "CET Sprint"
     nested.mkdir(parents=True)
     nested_db = Database(nested / "study.sqlite3")
     nested_db.ingest_cards(HEADER + "CET6\tnestedword\t\t双层已有词\t自编\n")
@@ -293,3 +294,21 @@ def test_legacy_listening_drafts_migration_idempotent_and_conflict_safe(tmp_path
             assert json.loads(conflict_rows[0]["draft_json"])["position_ms"] == 40000
         finally:
             db.close()
+
+
+def test_save_active_data_root_atomic_preserves_old_marker_on_failure(tmp_path, monkeypatch):
+    import os
+    from cet_sprint.paths import ACTIVE_ROOT_FILE, read_active_data_root, save_active_data_root
+
+    canonical = tmp_path / "CET Sprint"
+    save_active_data_root(canonical, "canonical")
+    assert read_active_data_root(canonical) == "canonical"
+
+    monkeypatch.setattr(os, "replace", lambda _s, _d: (_ for _ in ()).throw(PermissionError("replace failed")))
+    try:
+        save_active_data_root(canonical, "nested")
+        assert False, "Expected PermissionError"
+    except PermissionError:
+        pass
+    assert read_active_data_root(canonical) == "canonical"
+    assert [p.name for p in canonical.iterdir()] == [ACTIVE_ROOT_FILE]
