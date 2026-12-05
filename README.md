@@ -73,7 +73,7 @@
 
 ### 方式一：下载打包版（macOS）
 
-本地 `dist/` 目录（或 CI Artifacts）提供 `CET-Sprint-macOS-arm64.zip`。解压后把 `CET Sprint.app` 拖入“应用程序”。
+本地 `dist/` 目录提供 `CET-Sprint-macOS-arm64.zip`（仓库不提交二进制）。解压后把 `CET Sprint.app` 拖入“应用程序”。
 
 当前构建使用 ad-hoc 签名，未经过 Apple 公证。首次打开若提示“无法验证开发者”，请在 Finder 中右键应用选择“打开”，或执行：
 
@@ -155,14 +155,14 @@ PyInstaller 使用 **onedir** 模式：启动比 onefile 快，内置示范材�
 
 ## 持续集成
 
-[.github/workflows/ci.yml](.github/workflows/ci.yml) 在 Ubuntu、Windows、macOS 三平台执行：
+[.github/workflows/ci.yml](.github/workflows/ci.yml) 在 Ubuntu、Windows 执行完整测试与打包，macOS 为 best-effort 实验任务（托管运行器不可用时不会阻塞主干）：
 
 1. Python 3.12 安装依赖；
 2. `QT_QPA_PLATFORM=offscreen` 跑完整测试；
 3. 构建对应平台安装包并运行冒烟测试；
 4. 上传 Artifacts。
 
-CI 通过代表三平台的可运行性；正式发布前仍建议在真实 Windows / Linux 桌面上做一次人工验收。
+CI 通过代表 Ubuntu / Windows 的可运行性；macOS 已在 arm64 实机完成构建与音频 smoke，正式发布前仍建议在真实 Windows / Linux 桌面各做一次人工验收。
 
 ## 设计取舍
 
@@ -192,7 +192,7 @@ docs/               # 实施计划、内容格式、技术笔记、截图
 ## 已知限制
 
 - 内置听力是 TTS 合成示范，不是真人录音或考试真题；题目、解析与时间轴欢迎继续扩充和复核。
-- 跨平台打包已配置并由 CI 覆盖，但当前仅 macOS arm64 做过完整人工验证。
+- 跨平台打包已配置：Ubuntu / Windows 由 CI 覆盖，macOS arm64 已本地完整验证；macOS CI 受托管分钟限制时为实验性任务。
 - macOS 包未使用 Developer ID 签名与公证，分发时会有 Gatekeeper 提示。
 - 写作 / 翻译为规则化自评与自查，不提供自动语言评分。
 - 不包含云同步、账号体系、在线题库或 AI 批改；这些能力需要网络与后端，和“离线优先”的定位冲突。
