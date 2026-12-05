@@ -1,0 +1,237 @@
+{
+  "schema": 2,
+  "id": "listening-urban-trees",
+  "kind": "original",
+  "level": "CET6",
+  "title": "Why Cities Need More Trees",
+  "source": "CET Sprint 原创示范",
+  "license": "原创示范内容，可自由用于学习",
+  "revision": "1",
+  "audio": "listening-demo.wav",
+  "duration_ms": 60304,
+  "transcript": "Good morning, everyone. Today I want to talk about a question that sounds simple: why do cities need more trees? Most people answer that trees make a city look greener, but the benefits go far beyond appearance. First, trees lower street temperatures. A mature tree can cool the air around it by two to four degrees, which matters during a heat wave. Second, trees trap dust and absorb some pollutants, so the air near busy roads becomes cleaner. Third, they slow rainwater. Instead of rushing into drains, rain is held by leaves and roots, reducing the risk of flooding. There is also a social benefit. Streets with trees encourage people to walk and talk, and residents report lower stress. However, planting trees is not enough. Young trees need water, space and care for at least five years, and species must suit the local climate. So the next time you see an empty square, remember: a tree is not decoration. It is basic urban infrastructure.",
+  "segments": [
+    {
+      "start_ms": 0,
+      "end_ms": 6912,
+      "text": "Good morning, everyone. Today I want to talk about a question that sounds simple: why do cities need more trees?"
+    },
+    {
+      "start_ms": 7362,
+      "end_ms": 12892,
+      "text": "Most people answer that trees make a city look greener, but the benefits go far beyond appearance."
+    },
+    {
+      "start_ms": 13342,
+      "end_ms": 21528,
+      "text": "First, trees lower street temperatures. A mature tree can cool the air around it by two to four degrees, which matters during a heat wave."
+    },
+    {
+      "start_ms": 21978,
+      "end_ms": 28018,
+      "text": "Second, trees trap dust and absorb some pollutants, so the air near busy roads becomes cleaner."
+    },
+    {
+      "start_ms": 28468,
+      "end_ms": 35704,
+      "text": "Third, they slow rainwater. Instead of rushing into drains, rain is held by leaves and roots, reducing the risk of flooding."
+    },
+    {
+      "start_ms": 36154,
+      "end_ms": 43223,
+      "text": "There is also a social benefit. Streets with trees encourage people to walk and talk, and residents report lower stress."
+    },
+    {
+      "start_ms": 43673,
+      "end_ms": 52424,
+      "text": "However, planting trees is not enough. Young trees need water, space and care for at least five years, and species must suit the local climate."
+    },
+    {
+      "start_ms": 52874,
+      "end_ms": 59854,
+      "text": "So the next time you see an empty square, remember: a tree is not decoration. It is basic urban infrastructure."
+    }
+  ],
+  "questions": [
+    {
+      "id": "q1",
+      "prompt": "What is the speaker's main purpose?",
+      "choices": [
+        "To describe how trees are planted in cities",
+        "To explain why cities need more trees",
+        "To compare tree species in different climates",
+        "To criticize city planners for cutting trees"
+      ],
+      "correct": 1,
+      "explanation": "开场句直接提出 “why do cities need more trees”，后文从温度、空气、雨水、社交和养护五个方面展开，因此主旨是解释城市为什么需要更多树木。",
+      "hints": [
+        {
+          "kind": "keyword",
+          "cue": "why do cities need more trees",
+          "text": "why cities need more trees",
+          "choice": 1,
+          "start_ms": 0,
+          "end_ms": 6912
+        },
+        {
+          "kind": "synonym",
+          "cue": "the talk's central question: why do cities need more trees",
+          "text": "why cities need more trees",
+          "choice": 1,
+          "start_ms": 0,
+          "end_ms": 6912
+        }
+      ],
+      "evidence": [
+        {
+          "start_ms": 0,
+          "end_ms": 6912
+        }
+      ]
+    },
+    {
+      "id": "q2",
+      "prompt": "According to the talk, what can a mature tree do during a heat wave?",
+      "choices": [
+        "It can cool nearby air by two to four degrees.",
+        "It can block all sunlight from the street.",
+        "It can produce more oxygen than a forest.",
+        "It can remove all traffic noise."
+      ],
+      "correct": 0,
+      "explanation": "原文说 “A mature tree can cool the air around it by two to four degrees, which matters during a heat wave”。选项把 cool the air 改写为 cool nearby air。",
+      "hints": [
+        {
+          "kind": "keyword",
+          "cue": "two to four degrees",
+          "text": "two to four degrees",
+          "choice": 0,
+          "start_ms": 13342,
+          "end_ms": 21528
+        },
+        {
+          "kind": "synonym",
+          "cue": "lower street temperatures ≈ cool the air",
+          "text": "cool nearby air",
+          "choice": 0,
+          "start_ms": 13342,
+          "end_ms": 21528
+        }
+      ],
+      "evidence": [
+        {
+          "start_ms": 13342,
+          "end_ms": 21528
+        }
+      ]
+    },
+    {
+      "id": "q3",
+      "prompt": "How do trees help reduce the risk of flooding?",
+      "choices": [
+        "By absorbing every drop of rainwater.",
+        "By holding rainwater with leaves and roots.",
+        "By cleaning the city's drains.",
+        "By changing the shape of streets."
+      ],
+      "correct": 1,
+      "explanation": "原文说雨被 leaves and roots 留住，从而 reducing the risk of flooding；不是吸收每一滴雨，也不是清理排水沟。",
+      "hints": [
+        {
+          "kind": "keyword",
+          "cue": "leaves and roots",
+          "text": "leaves and roots",
+          "choice": 1,
+          "start_ms": 28468,
+          "end_ms": 35704
+        },
+        {
+          "kind": "synonym",
+          "cue": "slow rainwater ≈ reduce flooding",
+          "text": "reduce flooding",
+          "choice": 1,
+          "start_ms": 28468,
+          "end_ms": 35704
+        }
+      ],
+      "evidence": [
+        {
+          "start_ms": 28468,
+          "end_ms": 35704
+        }
+      ]
+    },
+    {
+      "id": "q4",
+      "prompt": "What social effect of tree-lined streets is mentioned?",
+      "choices": [
+        "People walk and talk more.",
+        "People drive faster.",
+        "Housing prices fall.",
+        "Crime disappears."
+      ],
+      "correct": 0,
+      "explanation": "原文明确说 “Streets with trees encourage people to walk and talk, and residents report lower stress”，其余选项均未提及。",
+      "hints": [
+        {
+          "kind": "keyword",
+          "cue": "walk and talk",
+          "text": "walk and talk",
+          "choice": 0,
+          "start_ms": 36154,
+          "end_ms": 43223
+        },
+        {
+          "kind": "synonym",
+          "cue": "social benefit ≈ social effect",
+          "text": "walk and talk",
+          "choice": 0,
+          "start_ms": 36154,
+          "end_ms": 43223
+        }
+      ],
+      "evidence": [
+        {
+          "start_ms": 36154,
+          "end_ms": 43223
+        }
+      ]
+    },
+    {
+      "id": "q5",
+      "prompt": "What does the speaker emphasize about planting trees?",
+      "choices": [
+        "Any fast-growing species will do.",
+        "Planting alone is not enough without long-term care.",
+        "Trees should be planted only in parks.",
+        "Young trees need no water."
+      ],
+      "correct": 1,
+      "explanation": "转折词 However 后指出 planting trees is not enough，幼树需要至少五年的水、空间和照料，且树种要适应当地气候。",
+      "hints": [
+        {
+          "kind": "keyword",
+          "cue": "not enough",
+          "text": "long-term care",
+          "choice": 1,
+          "start_ms": 43673,
+          "end_ms": 52424
+        },
+        {
+          "kind": "synonym",
+          "cue": "care for at least five years",
+          "text": "long-term care",
+          "choice": 1,
+          "start_ms": 43673,
+          "end_ms": 52424
+        }
+      ],
+      "evidence": [
+        {
+          "start_ms": 43673,
+          "end_ms": 52424
+        }
+      ]
+    }
+  ]
+}

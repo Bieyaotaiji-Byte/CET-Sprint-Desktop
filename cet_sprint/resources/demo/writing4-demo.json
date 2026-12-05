@@ -1,0 +1,19 @@
+{
+  "schema": 2,
+  "id": "writing4-sports",
+  "kind": "original",
+  "level": "CET4",
+  "title": "The Benefits of Doing Sports",
+  "prompt": "Write a short essay on the benefits of doing sports. You should write at least 120 words but no more than 200 words.",
+  "minutes": 25,
+  "min_words": 120,
+  "outline": [
+    "开头：运动不仅锻炼身体，也影响情绪与学习状态。",
+    "主体：规律运动带来体力、专注力和团队合作方面的好处，并举一个具体例子。",
+    "结尾：不必追求高强度，从可持续的小习惯开始。"
+  ],
+  "rubric": ["任务完成", "组织连贯", "语言准确"],
+  "sample": "Doing sports is often seen as a way to keep fit, but its benefits reach further than the body. Regular exercise gives us more energy for daily study and helps us sleep better. When I started playing badminton twice a week, I found it easier to concentrate in evening classes. Sports also teach us how to work with others. In a team game, we have to communicate, accept mistakes and support one another. These lessons are useful in classrooms and workplaces as well. Finally, exercise is a healthy way to reduce stress. After a long day of reading, a short run or a game with friends can clear the mind. We do not need to become professional athletes. A small habit that we can keep is enough to make a difference.",
+  "source": "CET Sprint 原创示范",
+  "license": "原创示范内容，可自由用于学习"
+}

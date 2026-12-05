@@ -1,0 +1,191 @@
+{
+  "schema": 2,
+  "id": "listening-part-time-job",
+  "kind": "original",
+  "level": "CET4",
+  "title": "Talking to a Professor About a Part-time Job",
+  "source": "CET Sprint 原创示范",
+  "license": "原创示范内容，可自由用于学习",
+  "revision": "1",
+  "audio": "listening4-demo.wav",
+  "duration_ms": 36427,
+  "transcript": "Excuse me, Professor Lee. Do you have a minute? I'm thinking about taking a part-time job this term. Of course. What kind of job are you considering? The campus bookstore is hiring for weekends. The pay is not great, but it is close to my dorm. That sounds practical. Just remember that weekend shifts can take away your study time. How many hours would you work? About eight hours a week. I plan to finish my assignments on Friday evenings. Then try it for one month. If your grades drop, cut back. And keep a record of your hours so you do not overload yourself.",
+  "segments": [
+    {
+      "start_ms": 0,
+      "end_ms": 6289,
+      "text": "Excuse me, Professor Lee. Do you have a minute? I'm thinking about taking a part-time job this term."
+    },
+    {
+      "start_ms": 6689,
+      "end_ms": 9739,
+      "text": "Of course. What kind of job are you considering?"
+    },
+    {
+      "start_ms": 10139,
+      "end_ms": 15805,
+      "text": "The campus bookstore is hiring for weekends. The pay is not great, but it is close to my dorm."
+    },
+    {
+      "start_ms": 16205,
+      "end_ms": 23100,
+      "text": "That sounds practical. Just remember that weekend shifts can take away your study time. How many hours would you work?"
+    },
+    {
+      "start_ms": 23500,
+      "end_ms": 28234,
+      "text": "About eight hours a week. I plan to finish my assignments on Friday evenings."
+    },
+    {
+      "start_ms": 28634,
+      "end_ms": 36028,
+      "text": "Then try it for one month. If your grades drop, cut back. And keep a record of your hours so you do not overload yourself."
+    }
+  ],
+  "questions": [
+    {
+      "id": "q1",
+      "prompt": "Why does the student speak to Professor Lee?",
+      "choices": [
+        "To ask for advice about taking a part-time job.",
+        "To complain about the campus bookstore.",
+        "To borrow a book for her assignment.",
+        "To change her class schedule."
+      ],
+      "correct": 0,
+      "explanation": "学生开场就说 I'm thinking about taking a part-time job this term，随后询问教授的看法，所以是来征求建议。",
+      "hints": [
+        {
+          "kind": "keyword",
+          "cue": "thinking about taking a part-time job",
+          "text": "ask for advice",
+          "choice": 0,
+          "start_ms": 0,
+          "end_ms": 6289
+        },
+        {
+          "kind": "synonym",
+          "cue": "Do you have a minute?",
+          "text": "ask for advice",
+          "choice": 0,
+          "start_ms": 0,
+          "end_ms": 6289
+        }
+      ],
+      "evidence": [
+        {
+          "start_ms": 0,
+          "end_ms": 6289
+        }
+      ]
+    },
+    {
+      "id": "q2",
+      "prompt": "Where is the part-time job?",
+      "choices": [
+        "In the campus bookstore.",
+        "In the professor's office.",
+        "In the student's dorm.",
+        "In the university library."
+      ],
+      "correct": 0,
+      "explanation": "学生明确说 The campus bookstore is hiring for weekends，dorm 只是说明距离近。",
+      "hints": [
+        {
+          "kind": "keyword",
+          "cue": "campus bookstore",
+          "text": "campus bookstore",
+          "choice": 0,
+          "start_ms": 10139,
+          "end_ms": 15805
+        },
+        {
+          "kind": "synonym",
+          "cue": "close to my dorm",
+          "text": "campus bookstore",
+          "choice": 0,
+          "start_ms": 10139,
+          "end_ms": 15805
+        }
+      ],
+      "evidence": [
+        {
+          "start_ms": 10139,
+          "end_ms": 15805
+        }
+      ]
+    },
+    {
+      "id": "q3",
+      "prompt": "How many hours would the student work each week?",
+      "choices": [
+        "About four hours.",
+        "About eight hours.",
+        "About twelve hours.",
+        "About twenty hours."
+      ],
+      "correct": 1,
+      "explanation": "学生回答 About eight hours a week，并补充会在周五晚上完成作业。",
+      "hints": [
+        {
+          "kind": "keyword",
+          "cue": "eight hours",
+          "text": "eight hours",
+          "choice": 1,
+          "start_ms": 23500,
+          "end_ms": 28234
+        },
+        {
+          "kind": "synonym",
+          "cue": "a week",
+          "text": "eight hours",
+          "choice": 1,
+          "start_ms": 23500,
+          "end_ms": 28234
+        }
+      ],
+      "evidence": [
+        {
+          "start_ms": 23500,
+          "end_ms": 28234
+        }
+      ]
+    },
+    {
+      "id": "q4",
+      "prompt": "What does Professor Lee suggest?",
+      "choices": [
+        "Giving up the job immediately.",
+        "Trying the job for a month and watching her grades.",
+        "Working every evening instead of weekends.",
+        "Asking the bookstore for more money."
+      ],
+      "correct": 1,
+      "explanation": "教授建议 try it for one month，如果成绩下降就 cut back，并记录工时避免过度劳累。",
+      "hints": [
+        {
+          "kind": "keyword",
+          "cue": "try it for one month",
+          "text": "Trying the job for a month",
+          "choice": 1,
+          "start_ms": 28634,
+          "end_ms": 36028
+        },
+        {
+          "kind": "synonym",
+          "cue": "if your grades drop, cut back",
+          "text": "watching her grades",
+          "choice": 1,
+          "start_ms": 28634,
+          "end_ms": 36028
+        }
+      ],
+      "evidence": [
+        {
+          "start_ms": 28634,
+          "end_ms": 36028
+        }
+      ]
+    }
+  ]
+}

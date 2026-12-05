@@ -1,0 +1,19 @@
+{
+  "schema": 2,
+  "id": "writing-failure-learning",
+  "kind": "original",
+  "level": "CET6",
+  "title": "Learning from Failure",
+  "prompt": "Some people believe that failure is the best teacher, while others think that success is a more reliable guide. Write an essay on the importance of learning from failure. You should write at least 150 words but no more than 300 words.",
+  "minutes": 30,
+  "min_words": 150,
+  "outline": [
+    "开头：承认失败令人不适，但它是学习过程中不可回避的一部分。",
+    "主体：失败暴露真实短板，迫使人们调整方法；同时要避免只沉浸在情绪里。",
+    "结尾：把失败当作反馈而非身份标签，才能把它转化为长期能力。"
+  ],
+  "rubric": ["任务完成", "组织连贯", "语言准确"],
+  "sample": "Failure is rarely welcome, yet it is one of the most honest teachers we have. Success can confirm what we already do well, but it often hides the gaps that still need work. A failed experiment, a rejected draft or a poor presentation shows us exactly where our understanding is thin. The value, however, does not come automatically. If we treat failure as a verdict on our ability, we learn little and may even stop trying. If we treat it as feedback, we can ask what went wrong, adjust our method and try again with clearer information. This is why resilient learners keep a record of their mistakes instead of hiding them. They separate the feeling of disappointment from the lesson it carries. In the long run, the person who can learn from failure is not the person who never falls, but the person who refuses to waste the fall.",
+  "source": "CET Sprint 原创示范",
+  "license": "原创示范内容，可自由用于学习"
+}

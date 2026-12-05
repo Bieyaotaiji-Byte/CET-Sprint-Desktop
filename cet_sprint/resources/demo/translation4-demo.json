@@ -1,0 +1,19 @@
+{
+  "schema": 2,
+  "id": "translation4-bike-sharing",
+  "kind": "original",
+  "level": "CET4",
+  "title": "共享单车与绿色出行",
+  "source_text": "共享单车已经成为许多城市常见的出行方式。人们用手机扫码解锁，到达目的地后把车停在指定区域。它既节省时间，又减少短距离出行带来的污染。对一些上班族来说，骑车到地铁站比等公交车更灵活。不过，乱停乱放和车辆损坏也给城市管理带来了新的挑战。",
+  "reference": "Bike sharing has become a common way of travelling in many cities. People unlock a bike by scanning a code with their mobile phones, and park it in a designated area after reaching their destination. It not only saves time but also reduces pollution caused by short-distance trips. For some office workers, cycling to a subway station is more flexible than waiting for a bus. However, random parking and damaged bikes have also brought new challenges to city management.",
+  "points": [
+    "“共享单车”译为 bike sharing 或 shared bikes，全文保持同一表达。",
+    "“扫码解锁”需要译出 scan a code 与 unlock 两个动作。",
+    "“指定区域”可译为 designated area，不能简单写成 a place。",
+    "“既节省时间，又减少……污染”应保留 not only... but also 的并列关系。",
+    "最后一句的“乱停乱放”和“车辆损坏”是并列主语，译文应保持并列，并译出“城市管理”的新挑战。"
+  ],
+  "minutes": 25,
+  "source": "CET Sprint 原创示范",
+  "license": "原创示范内容，可自由用于学习"
+}

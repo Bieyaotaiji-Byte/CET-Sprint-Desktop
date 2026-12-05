@@ -1,0 +1,19 @@
+{
+  "schema": 2,
+  "id": "translation-city-study",
+  "kind": "original",
+  "level": "CET6",
+  "title": "城市书房与社区阅读",
+  "source_text": "近年来，越来越多的城市在社区里建起了“城市书房”。这些小型图书馆通常全天开放，读者可以自助借书、还书，也可以在安静的空间里自习。它们不仅缩短了人们与书籍之间的距离，也为邻里交流提供了新的场所。有居民表示，下班后走几分钟就能读到新书，比专程去市中心的大图书馆方便得多。不过，如何维持稳定的运营经费、如何让更多老年人学会使用自助设备，仍是这些书房需要解决的问题。",
+  "reference": "In recent years, more and more cities have built \"urban study rooms\" in their communities. These small libraries are usually open all day, where readers can borrow and return books by themselves and study in a quiet space. They not only shorten the distance between people and books, but also provide a new place for neighbours to communicate. Some residents say that they can read new books just a few minutes' walk after work, which is much more convenient than making a special trip to the large library in the city centre. However, how to maintain stable operating funds and how to help more elderly people learn to use self-service equipment remain problems that these study rooms need to solve.",
+  "points": [
+    "“城市书房”可译为 urban study rooms，并保留引号所表达的社区小型阅读空间含义。",
+    "“全天开放”与“自助借书、还书”是并列信息，翻译时不要漏掉自助这一层。",
+    "“缩短了人们与书籍之间的距离”既可以是字面距离，也可理解为心理距离，译文应保留这种双关意味。",
+    "“比专程去市中心的大图书馆方便得多”需要体现比较结构，并突出专程前往的对比。",
+    "最后一句的两个“如何”是并列问题，应保持疑问从句结构，并译出“运营经费”和“老年人使用自助设备”。"
+  ],
+  "minutes": 30,
+  "source": "CET Sprint 原创示范",
+  "license": "原创示范内容，可自由用于学习"
+}
