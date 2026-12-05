@@ -327,11 +327,16 @@ class TranslationPanel(QWidget):
         body.addWidget(label("合理同义表达不必与参考完全一致；先核对人、事、时间与逻辑关系。", "muted"))
         self.reference_card.show()
 
-    def _close(self) -> None:
-        self._save()
+    def reset_session(self) -> None:
         self._timer.stop()
         self._save_timer.stop()
         self.session = None
         self.material = None
+        self.result = None
+        self.review_mode = False
         self.stack.setCurrentWidget(self.list_page)
+
+    def _close(self) -> None:
+        self._save()
+        self.reset_session()
         self.refresh()

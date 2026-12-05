@@ -38,6 +38,22 @@ CAUSES = [
     "中途走神",
     "暂不确定",
 ]
+MAX_RESTORE_RETRIES = 3
+SEEKABLE_STATUSES = (
+    QMediaPlayer.MediaStatus.LoadedMedia,
+    QMediaPlayer.MediaStatus.StalledMedia,
+    QMediaPlayer.MediaStatus.BufferingMedia,
+    QMediaPlayer.MediaStatus.BufferedMedia,
+    QMediaPlayer.MediaStatus.EndOfMedia,
+)
+READY_STATUSES = (
+    QMediaPlayer.MediaStatus.LoadedMedia,
+    QMediaPlayer.MediaStatus.BufferedMedia,
+)
+
+
+def _restore_reached(value: int, target: int) -> bool:
+    return value == target or (value > 0 and abs(value - target) <= min(250, max(0, target // 2)))
 
 
 def _mark_phrases(text: str, phrases: list[str]) -> str:
@@ -151,6 +167,11 @@ class ListeningPanel(QWidget):
         self.player: QMediaPlayer | None = None
         self.output: QAudioOutput | None = None
         self._duration = 0
+        self._expected_source = QUrl()
+        self._pending_position = 0
+        self._restore_target: int | None = None
+        self._restore_retries = 0
+        self._last_position = 0
         self._active_key: tuple | None = None
         self._bookmarks: list[int] = []
         self.stack = QStackedWidget(self)
@@ -190,6 +211,7 @@ class ListeningPanel(QWidget):
         self.player.playbackStateChanged.connect(self._state_changed)
         self.player.errorOccurred.connect(self._audio_error)
         self.player.mediaStatusChanged.connect(self._media_status)
+        self.player.seekableChanged.connect(self._seekable_changed)
 
     # ------------------------------------------------------------------- list
     def _build_list(self) -> None:
@@ -368,6 +390,8 @@ class ListeningPanel(QWidget):
 
     # ------------------------------------------------------------------- open
     def open(self, material_id: str, attempt_id: str | None = None, review: bool = False, mode: str = "assisted") -> None:
+        if self.session is not None and not self.review_mode and not self.audio_error:
+            self._save()
         try:
             self.material = material_from_db(self.main.db, material_id)
         except KeyError:
@@ -402,6 +426,8 @@ class ListeningPanel(QWidget):
     def _configure_mode(self) -> None:
         strict = self.mode == "strict" and not self.review_mode
         self.mode_badge.setText("严格模式" if strict else ("查看上次" if self.review_mode else "助学模式"))
+        self.play_button.setEnabled(not self.audio_error)
+        self.submit_button.setEnabled(not self.review_mode and not self.audio_error)
         self.speed.setEnabled(not strict)
         self.slider.setEnabled(not strict)
         self.convert.setVisible(strict)
@@ -453,16 +479,99 @@ class ListeningPanel(QWidget):
             }
         return {}
 
+    def _cancel_pending_restore(self) -> None:
+        self._pending_position = 0
+        self._restore_target = None
+        self._restore_retries = 0
+
+    def _can_seek_media(self) -> bool:
+        return (
+            self.player is not None
+            and not self.audio_error
+            and not self._expected_source.isEmpty()
+            and self.player.source() == self._expected_source
+            and self.player.mediaStatus() in SEEKABLE_STATUSES
+            and self.player.isSeekable()
+            and self.player.duration() > 0
+        )
+
+    def _is_media_ready(self) -> bool:
+        return (
+            self._can_seek_media()
+            and self.player is not None
+            and self.player.mediaStatus() in READY_STATUSES
+        )
+
+    def _effective_position(self) -> int:
+        if self._restore_target is not None:
+            return max(0, int(self._restore_target))
+        if self._pending_position:
+            return max(0, int(self._pending_position))
+        if not self._can_seek_media() or self.player is None:
+            return max(0, int(self._last_position))
+        pos = max(0, int(self.player.position()))
+        if pos == 0 and self._last_position and not self.player.isPlaying():
+            return max(0, int(self._last_position))
+        return pos
+
+    def _apply_pending_position(self) -> None:
+        if not self._pending_position or not self._is_media_ready() or self.player is None:
+            return
+        limit = int(self.player.duration())
+        if limit <= 0:
+            return
+        self._duration = limit
+        if self.slider.maximum() != limit:
+            self.slider.setRange(0, limit)
+        pos = min(self._pending_position, limit)
+        cur = max(0, min(int(self.player.position()), limit))
+        if self._restore_target == pos:
+            if _restore_reached(cur, pos):
+                self._commit_restored_position(cur)
+            return
+        if self._restore_retries >= MAX_RESTORE_RETRIES:
+            return
+        self._restore_target = pos
+        self._restore_retries += 1
+        self.slider.setValue(pos)
+        self.player.setPosition(pos)
+        if self._restore_target == pos:
+            cur = max(0, min(int(self.player.position()), limit))
+            if _restore_reached(cur, pos):
+                self._commit_restored_position(cur)
+
+    def _commit_restored_position(self, pos: int) -> None:
+        self._cancel_pending_restore()
+        self._last_position = pos
+        if not self.slider.isSliderDown():
+            self.slider.setValue(pos)
+        if self.session is not None:
+            self.session.set_position(pos)
+        self.play_button.setText("继续" if pos else "播放")
+        self._update_time()
+        self._update_hints(pos)
+        self._update_now(pos)
+
     def _load_media(self) -> None:
         audio_path = self.material.get("audio_path", "")
         self._ensure_player()
-        self._duration = int(self.material.get("duration_ms", 0) or 0)
+        self._cancel_pending_restore()
+        self._expected_source = QUrl()
         self.player.stop()
-        self.player.setSource(QUrl.fromLocalFile(audio_path))
-        self.slider.setRange(0, self._duration)
-        position = self.session.position_ms if self.session else 0
-        if position:
-            QTimer.singleShot(250, lambda: self.player.setPosition(position))
+        if not self.player.source().isEmpty():
+            self.player.setSource(QUrl())
+        self._duration = int(self.material.get("duration_ms", 0) or 0)
+        self.slider.setRange(0, 0)
+        self.slider.setValue(0)
+        position = max(0, int(self.session.position_ms)) if self.session else 0
+        self._pending_position = position
+        self._last_position = position
+        self.play_button.setEnabled(True)
+        self.submit_button.setEnabled(not self.review_mode)
+        self.play_button.setText("继续" if position else "播放")
+        self._expected_source = QUrl.fromLocalFile(audio_path)
+        self.player.setSource(self._expected_source)
+        self._apply_pending_position()
         self._update_time()
         self._update_hints(position)
 
@@ -477,47 +586,94 @@ class ListeningPanel(QWidget):
             self.player.play()
 
     def _state_changed(self, _state) -> None:
-        if self.player is None:
+        if self.player is None or self.player.source() != self._expected_source:
             return
-        self.play_button.setText("暂停" if self.player.isPlaying() else "继续" if self.player.position() else "播放")
-        if not self.player.isPlaying():
+        pos = self._effective_position()
+        self.play_button.setText("暂停" if self.player.isPlaying() else "继续" if pos else "播放")
+        if not self.player.isPlaying() and not self._pending_position and self._restore_target is None:
             self._save()
 
     def _media_status(self, status) -> None:
-        if status == QMediaPlayer.MediaStatus.EndOfMedia:
+        if self.player is None or self.player.source() != self._expected_source:
+            return
+        if status in READY_STATUSES:
+            self._apply_pending_position()
+        elif status == QMediaPlayer.MediaStatus.EndOfMedia:
             self.play_button.setText("已播完")
             if self.mode == "strict" and not self.review_mode:
                 self.play_button.setEnabled(False)
                 self.status.setText("严格模式音频已结束；可以交卷。")
 
+    def _seekable_changed(self, seekable: bool) -> None:
+        if seekable and self.player is not None and self.player.source() == self._expected_source:
+            self._apply_pending_position()
+
     def _audio_error(self, *_args) -> None:
+        if self.player is None or self._expected_source.isEmpty() or self.player.source() != self._expected_source:
+            return
+        if (
+            self.player.error() == QMediaPlayer.Error.NoError
+            and self.player.mediaStatus() != QMediaPlayer.MediaStatus.InvalidMedia
+        ):
+            return
         self.audio_error = True
+        self._cancel_pending_restore()
+        self.slider.setRange(0, 0)
+        self.slider.setValue(0)
         self.play_button.setEnabled(False)
         self.submit_button.setEnabled(False)
         self.status.setText("音频无法解码。请检查文件或换一份材料；已保存的答案不会丢失。")
 
     def _duration_changed(self, value: int) -> None:
-        self._duration = max(1, int(value))
+        if self.player is None or self.player.source() != self._expected_source:
+            return
+        self._duration = max(0, int(value))
         self.slider.setRange(0, self._duration)
+        self._apply_pending_position()
         self._update_time()
 
     def _position_changed(self, value: int) -> None:
+        if self.player is None or self.player.source() != self._expected_source:
+            return
+        limit = self.slider.maximum() or max(0, int(self.player.duration()))
+        pos = max(0, min(int(value), limit)) if limit else max(0, int(value))
+        if self._restore_target is not None:
+            if _restore_reached(pos, self._restore_target):
+                self._commit_restored_position(pos)
+            elif self._restore_retries < MAX_RESTORE_RETRIES and self._is_media_ready():
+                self._restore_retries += 1
+                self.player.setPosition(self._restore_target)
+            return
+        if self._pending_position:
+            return
+        if pos == 0 and self._last_position and not self.player.isPlaying():
+            return
+        self._last_position = pos
         if not self.slider.isSliderDown():
-            self.slider.setValue(value)
+            self.slider.setValue(pos)
         if self.session is not None:
-            self.session.set_position(value)
+            self.session.set_position(pos)
         self._update_time()
-        self._update_hints(value)
-        self._update_now(value)
+        self._update_hints(pos)
+        self._update_now(pos)
 
     def _seek(self, value: int) -> None:
-        if self.player is None:
-            return
         if self.mode == "strict" and not self.review_mode:
             return
-        self.player.setPosition(value)
+        if not self._can_seek_media() or self.player is None:
+            return
+        pos = max(0, min(int(value), int(self.player.duration())))
+        self._cancel_pending_restore()
+        self._last_position = pos
+        self.player.setPosition(pos)
+        self.slider.setValue(pos)
         if self.session is not None:
-            self.session.mark_event("seek", {"ms": int(value)})
+            self.session.set_position(pos)
+            self.session.mark_event("seek", {"ms": pos})
+            self.session.save()
+        self._update_time()
+        self._update_hints(pos)
+        self._update_now(pos)
 
     def _speed_changed(self, text: str) -> None:
         try:
@@ -529,14 +685,14 @@ class ListeningPanel(QWidget):
         if self.session is not None:
             self.session.assistance["speed"] = rate
             self.session.mark_event("speed", {"rate": rate})
-        self._update_hints(self.player.position() if self.player else 0)
+        self._update_hints(self._effective_position())
 
     def _update_time(self) -> None:
         def fmt(ms: int) -> str:
             seconds = max(0, ms // 1000)
             return f"{seconds // 60:02d}:{seconds % 60:02d}"
 
-        position = self.player.position() if self.player else 0
+        position = self._effective_position()
         self.time_label.setText(f"{fmt(position)} / {fmt(self._duration)}")
 
     def _update_now(self, value: int) -> None:
@@ -629,7 +785,7 @@ class ListeningPanel(QWidget):
         self.status.setText(f"已记录断点 {len(self._bookmarks)} 个，交卷后可回听。")
 
     def _submit(self) -> None:
-        if self.session is None:
+        if self.session is None or self.audio_error:
             return
         unanswered = self.session.unanswered()
         if unanswered:
@@ -644,6 +800,7 @@ class ListeningPanel(QWidget):
                 return
         self.session.save()
         result = self.session.submit()
+        self._cancel_pending_restore()
         if self.player is not None:
             self.player.pause()
         self.review_mode = True
@@ -737,18 +894,28 @@ class ListeningPanel(QWidget):
         return "".join(lines)
 
     def _save(self) -> None:
-        if self.session is None or self.review_mode:
+        if self.session is None or self.review_mode or self.audio_error:
             return
-        if self.player is not None:
-            self.session.set_position(self.player.position())
+        self.session.set_position(self._effective_position())
         self.session.save()
+
+    def reset_session(self) -> None:
+        self._save_timer.stop()
+        self._expected_source = QUrl()
+        self._cancel_pending_restore()
+        self._last_position = 0
+        self.audio_error = False
+        if self.player is not None:
+            self.player.stop()
+            if not self.player.source().isEmpty():
+                self.player.setSource(QUrl())
+        self.session = None
+        self.material = None
+        self.result = None
+        self.review_mode = False
+        self.stack.setCurrentWidget(self.list_page)
 
     def _close(self) -> None:
         self._save()
-        self._save_timer.stop()
-        if self.player is not None:
-            self.player.stop()
-        self.session = None
-        self.material = None
-        self.stack.setCurrentWidget(self.list_page)
+        self.reset_session()
         self.refresh()

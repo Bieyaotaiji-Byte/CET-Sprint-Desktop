@@ -100,11 +100,11 @@ QT_QPA_PLATFORM=offscreen python -m cet_sprint --smoke-test
 
 ### 数据目录
 
-默认使用系统应用数据目录：
+默认使用系统单层应用数据目录（与旧版一致；若仅在旧 0.2.0 双层 `CET Sprint/CET Sprint` 目录已有数据，会自动沿用而不隐藏；若单层与双层目录同时存在，应用**不会自动合并或覆写任意数据库**——启动时明确询问，关闭/按 `Esc`/取消将直接退出且不写入选择标记也不打开任一库；仅在明确选择且目标库成功打开后以原子替换写入 `.active_data_root`（若打开目标库或写标记失败则明确提示并干净退出，不启用错误库）。在「设置 → 数据」切库时会先校验目标库可打开且可写、再保存当前全部活跃练习草稿并原子写入选择标记，任一步失败均中止切换并保留原库、原标记与活跃会话；切库成功后清空听力/阅读/写作/翻译旧会话与计时器并退回列表，防止旧草稿串写新库；也可随时通过 `CET_SPRINT_DATA_DIR` 显式指定）：
 
-- macOS：`~/Library/Application Support/CET Sprint/CET Sprint`
-- Windows：`%APPDATA%\CET Sprint\CET Sprint`
-- Linux：`~/.local/share/CET Sprint/CET Sprint`
+- macOS：`~/Library/Application Support/CET Sprint`
+- Windows：`%APPDATA%\CET Sprint`
+- Linux：`~/.local/share/CET Sprint`
 
 可在“设置 → 数据”中查看并打开真实路径。也可以用环境变量覆盖，适合便携使用或测试：
 
@@ -128,7 +128,7 @@ pip install -r requirements-dev.txt
 QT_QPA_PLATFORM=offscreen python -m pytest -q
 ```
 
-测试覆盖内容校验与幂等导入、旧库迁移、备份恢复、会话恢复、重复交卷、计划生成、统计口径、主导航、阅读分栏与窄窗单栏、听力提示、写作侧栏滚动、翻译信息点勾选与设置持久化。当前为 **31 项通过**。
+测试覆盖内容校验与幂等导入、单层/双层数据目录保护与显式切换（保护原句 `sentence`/`material_id` 与阅读进度、不自动合并覆写）、旧库（含 `listening_drafts`）只读无损迁移、备份恢复、会话恢复、同 URL 严格/助学切换续播与晚到 `0` 防护、坏音频切回正常包恢复与迟到错误隔离、重复交卷、计划生成、统计口径、主导航、阅读分栏与窄窗单栏、听力提示、写作侧栏滚动、翻译信息点勾选与设置持久化。当前为 **43 项通过**（路径测试通过局部 mock `QStandardPaths.writableLocation` 跨平台覆盖单层/双层目录与环境覆盖，模拟只读 `OSError`/`sqlite3.Error` 验证切库失败回退，并覆盖 Linux 打包产物的 `readelf` 导入 `GLIBC` 版本校验）。
 
 macOS 上如果 Qt 平台插件被云同步工具标记为隐藏文件，可能导致 `Could not find the Qt platform plugin "cocoa"`。测试夹具会自动复制插件规避；手动运行时执行：
 
@@ -143,7 +143,7 @@ pip install -r requirements-dev.txt
 python packaging/build.py
 ```
 
-脚本会：在临时目录构建（避免云同步目录的扩展属性破坏 macOS 签名）→ 清理 xattr → ad-hoc 签名 → 运行 `--smoke-test` → 生成压缩包到 `dist/`。
+脚本会：在临时目录构建（避免云同步目录的扩展属性破坏 macOS 签名）→ Linux 下用 `readelf -W --dyn-syms` 检查包内所有 ELF 的导入（`UND`）`GLIBC` 符号版本不高于 `2.39`（对应 Ubuntu 24.04 LTS 基线）→ macOS 下清理 xattr 并 ad-hoc 签名 → 在非源码目录运行 `--smoke-test` → 生成压缩包到 `dist/`。
 
 | 平台 | 产物 |
 | --- | --- |
@@ -155,14 +155,16 @@ PyInstaller 使用 **onedir** 模式：启动比 onefile 快，内置示范材�
 
 ## 持续集成
 
-[.github/workflows/ci.yml](.github/workflows/ci.yml) 在 Ubuntu、Windows 执行完整测试与打包。macOS 构建已在 arm64 实机验证；因托管 macOS 运行器不可用，暂不纳入自动矩阵：
+[.github/workflows/ci.yml](.github/workflows/ci.yml) 将 Linux 测试与打包运行器固定为 `ubuntu-24.04`（不跟随已迁移至 Ubuntu 26.04 / glibc 2.43 的 `ubuntu-latest`，避免随包系统库引入高于 2.39 的 `GLIBC` 依赖），同时保留 `windows-latest`：
 
-1. Python 3.12 安装依赖；
-2. `QT_QPA_PLATFORM=offscreen` 跑完整测试；
-3. 构建对应平台安装包并运行冒烟测试；
-4. 上传 Artifacts。
+1. Linux 安装 Qt 与多媒体运行库（`libegl1`、`libgl1`、`libxkbcommon-x11-0`、`libdbus-1-3`、`libpulse0`、`libva-drm2`）；
+2. Python 3.12 安装依赖并在 `QT_QPA_PLATFORM=offscreen` 下执行完整单测；
+3. 运行 `python packaging/build.py` 完成打包、Linux ELF 导入 `GLIBC <= 2.39` 校验与非源码目录 `--smoke-test`；
+4. 上传 Artifacts（`CET-Sprint-ubuntu-24.04`、`CET-Sprint-windows-latest`）。
 
-CI 通过代表 Ubuntu / Windows 的可运行性；macOS 已在 arm64 实机完成构建与音频 smoke，正式发布前仍建议在真实 Windows / Linux 桌面各做一次人工验收。
+**目标基线与实测区分**：
+- **目标兼容基线**：Linux x86_64 以 Ubuntu 24.04 LTS（`glibc 2.39`）为最低构建基线，面向 `glibc >= 2.39` 的桌面发行版（如 Ubuntu 24.04+、Debian 13 等）；Windows 面向 x86_64。
+- **实际测试范围**：CI 仅代表 `ubuntu-24.04` 与 `windows-latest` 在 `QT_QPA_PLATFORM=offscreen` 下的自动化单测、ELF 符号校验与打包冒烟结果；macOS arm64 实机验证仅对应早期预览版本，本次改动尚未重测（托管运行器暂不纳入自动矩阵）。不承诺未实测的发行版、ARM Linux 或未完成真机桌面验收的环境；正式发布前仍需取同一提交的 CI 产物在目标 Linux / Windows 主机做断网独立目录验收。
 
 ## 设计取舍
 
@@ -192,7 +194,7 @@ docs/               # 实施计划、内容格式、技术笔记、截图
 ## 已知限制
 
 - 内置听力是 TTS 合成示范，不是真人录音或考试真题；题目、解析与时间轴欢迎继续扩充和复核。
-- 跨平台打包已配置：Ubuntu / Windows 由 CI 覆盖，macOS arm64 已本地完整验证；macOS 托管 CI 因运行器不可用暂未启用。
+- 跨平台打包与基线限制：Linux CI 固定在 `ubuntu-24.04`（glibc 2.39 基线）构建，不支持 `glibc < 2.39` 的更旧发行版；Windows 由 `windows-latest` CI 覆盖；macOS arm64 仅早期预览版本有本地验证（本次尚未重测）。非实测发行版与真机桌面音频输出以目标主机实测为准。
 - macOS 包未使用 Developer ID 签名与公证，分发时会有 Gatekeeper 提示。
 - 写作 / 翻译为规则化自评与自查，不提供自动语言评分。
 - 不包含云同步、账号体系、在线题库或 AI 批改；这些能力需要网络与后端，和“离线优先”的定位冲突。
@@ -201,10 +203,10 @@ docs/               # 实施计划、内容格式、技术笔记、截图
 
 旧版根目录的 `cet_sprint.py` / `cet_listening.py` 单文件原型已由 `cet_sprint/` 包取代。首次启动新版本会：
 
-1. 打开原 `study.sqlite3`；
+1. 打开原单层目录下的 `study.sqlite3`（若同时存在双层 `CET Sprint/CET Sprint/study.sqlite3`，不自动合并或删移原库，启动时提示并在「设置 → 数据」支持无损切换）；
 2. 保留 `cards`、`reviews` 表并迁移词卡与复习记录；
-3. 增量创建材料、题目、作答、事件、计划等新表；
-4. 注册 8 份内置示范材料。
+3. 只读无损迁移同目录旧版 `listening.sqlite3` 中的 `listening_attempts` 与 `listening_drafts`（不删移原库，保留更新的现有草稿）；
+4. 增量创建材料、题目、作答、事件、计划等新表，并注册 8 份内置示范材料。
 
 升级前建议在“资料 → 数据备份”中先导出一份备份。
 

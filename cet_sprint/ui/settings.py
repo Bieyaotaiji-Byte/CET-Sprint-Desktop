@@ -76,10 +76,18 @@ class SettingsPage(QWidget):
         self.data_label = label("", "muted")
         self.data_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         data_card.body.addWidget(self.data_label)
+        self.dual_notice = label("", "muted")
+        self.dual_notice.setStyleSheet("color:#8A4F1C;")
+        self.dual_notice.hide()
+        data_card.body.addWidget(self.dual_notice)
         data_row = QHBoxLayout()
         open_button = button("打开数据目录", "secondary")
         open_button.clicked.connect(self._open_data)
         data_row.addWidget(open_button)
+        self.switch_root_button = button("切换至另一数据目录", "secondary")
+        self.switch_root_button.clicked.connect(self._switch_root)
+        self.switch_root_button.hide()
+        data_row.addWidget(self.switch_root_button)
         backup = button("去资料页备份", "secondary")
         backup.clicked.connect(lambda: self.main.go("library"))
         data_row.addWidget(backup)
@@ -112,6 +120,19 @@ class SettingsPage(QWidget):
         self.font_scale.setCurrentIndex({0.92: 0, 1.0: 1, 1.12: 2, 1.25: 3}.get(self.main.font_scale, 1))
         self.font_scale.blockSignals(False)
         self.data_label.setText(str(self.main.data_dir))
+        roots = getattr(self.main, "dual_roots", None)
+        if roots is not None:
+            canonical, nested = roots
+            other = nested if self.main.data_dir == canonical else canonical
+            self.dual_notice.setText(
+                f"检测到两处数据目录（单层 {canonical} 与双层 {nested}）；"
+                f"应用不会自动合并或覆写任意数据库，当前未合并另一目录：{other}。"
+            )
+            self.dual_notice.show()
+            self.switch_root_button.show()
+        else:
+            self.dual_notice.hide()
+            self.switch_root_button.hide()
         inner = self.scroll.widget()
         if inner is not None:
             inner.setMinimumHeight(self.layout.sizeHint().height())
@@ -127,3 +148,11 @@ class SettingsPage(QWidget):
 
     def _open_data(self) -> None:
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.main.data_dir)))
+
+    def _switch_root(self) -> None:
+        roots = getattr(self.main, "dual_roots", None)
+        if roots is None:
+            return
+        canonical, nested = roots
+        target = nested if self.main.data_dir == canonical else canonical
+        self.main.switch_data_root(target)

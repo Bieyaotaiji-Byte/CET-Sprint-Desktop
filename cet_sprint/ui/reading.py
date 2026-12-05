@@ -222,12 +222,17 @@ class ReadingPanel(QWidget):
         self.stack.setCurrentWidget(self.session_page)
         self._save_timer.start()
 
-    def _close(self) -> None:
-        self._save_progress()
+    def reset_session(self) -> None:
         self._save_timer.stop()
         self.session = None
         self.material = None
+        self.result = None
+        self.review_mode = False
         self.stack.setCurrentWidget(self.list_page)
+
+    def _close(self) -> None:
+        self._save_progress()
+        self.reset_session()
         self.refresh()
 
     # ---------------------------------------------------------------- passage
