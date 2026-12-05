@@ -71,8 +71,8 @@ def test_legacy_listening_is_imported_and_renamed(tmp_path):
         assert row["score"] == 3
         assert row["total"] == 5
         assert json.loads(row["draft_json"])["wrong_questions"] == [1, 4]
-        assert Path(tmp_path / "listening.sqlite3.legacy").is_file()
-        assert not legacy.exists()
+        assert legacy.is_file()
+        assert not Path(tmp_path / "listening.sqlite3.legacy").exists()
         assert database.get_meta("legacy_listening_migrated") == "1"
     finally:
         database.close()
@@ -133,3 +133,163 @@ def test_reading_progress_roundtrip(db):
     db.save_reading_progress("m1", 2, 600, 120, 1)
     saved = db.reading_progress("m1")
     assert saved == {"last_question": 2, "splitter_pos": 600, "scroll_value": 120, "single_view": 1}
+
+
+def test_default_data_dir_single_layer_env_override_and_dual_root_protection(tmp_path, monkeypatch):
+    import hashlib
+    from PySide6.QtWidgets import QApplication
+    from cet_sprint.paths import default_data_dir, dual_data_roots, save_active_data_root
+
+    app = QApplication.instance() or QApplication([])
+    xdg = tmp_path / "xdg"
+    xdg.mkdir()
+    monkeypatch.setenv("XDG_DATA_HOME", str(xdg))
+    monkeypatch.delenv("CET_SPRINT_DATA_DIR", raising=False)
+    app.setOrganizationName("CET Sprint")
+    app.setApplicationName("CET Sprint")
+
+    # Fresh default collapses duplicate CET Sprint/CET Sprint to single layer.
+    canonical = xdg / "CET Sprint"
+    assert default_data_dir() == canonical
+    assert dual_data_roots() is None
+
+    # Explicit CET_SPRINT_DATA_DIR override is strictly respected.
+    custom = tmp_path / "custom-data"
+    monkeypatch.setenv("CET_SPRINT_DATA_DIR", str(custom))
+    assert default_data_dir() == custom.resolve()
+    assert dual_data_roots() is None
+    monkeypatch.delenv("CET_SPRINT_DATA_DIR", raising=False)
+
+    # Data written only in 0.2.0 double-nested layout is not silently hidden.
+    nested = canonical / "CET Sprint"
+    nested.mkdir(parents=True)
+    nested_db = Database(nested / "study.sqlite3")
+    nested_db.ingest_cards(HEADER + "CET6\tnestedword\t\t双层已有词\t自编\n")
+    nested_db.conn.execute(
+        "UPDATE cards SET sentence=?, material_id=? WHERE word='nestedword'",
+        ("Nested sentence context.", "reading-quiet-boredom"),
+    )
+    nested_db.conn.commit()
+    nested_db.save_reading_progress("reading-quiet-boredom", 3, 610, 240, 1)
+    nested_db.save_plan("2026-12-05", [{"kind": "reading", "id": "reading-quiet-boredom"}])
+    nested_db.record_exposure("reading-quiet-boredom", kind="seen")
+    nested_db.close()
+    assert default_data_dir() == nested
+    assert dual_data_roots() is None
+
+    # When both single-layer legacy DB and nested DB exist, neither is auto-merged or overwritten.
+    legacy_conn = sqlite3.connect(canonical / "study.sqlite3")
+    legacy_conn.executescript(
+        """CREATE TABLE cards(id INTEGER PRIMARY KEY, level TEXT NOT NULL, word TEXT NOT NULL,
+        norm TEXT NOT NULL, ipa TEXT NOT NULL DEFAULT '', gloss TEXT NOT NULL DEFAULT '',
+        source TEXT NOT NULL DEFAULT '', page INTEGER, due INTEGER NOT NULL DEFAULT 0,
+        lapses INTEGER NOT NULL DEFAULT 0, active_miss INTEGER NOT NULL DEFAULT 0,
+        UNIQUE(level,norm));
+        CREATE TABLE reviews(id INTEGER PRIMARY KEY, card_id INTEGER NOT NULL REFERENCES cards(id),
+        reviewed INTEGER NOT NULL, rating TEXT NOT NULL, due INTEGER NOT NULL);"""
+    )
+    legacy_conn.execute("INSERT INTO cards(level,word,norm,gloss,due) VALUES('CET6','oldword','oldword','旧词',0)")
+    legacy_conn.execute("INSERT INTO reviews(card_id,reviewed,rating,due) VALUES(1,1700000000,'good',1700259200)")
+    legacy_conn.commit()
+    legacy_conn.close()
+
+    nested_sha_before = hashlib.sha256((nested / "study.sqlite3").read_bytes()).hexdigest()
+    assert dual_data_roots() == (canonical, nested)
+    assert default_data_dir() == canonical
+
+    # Opening canonical repeatedly must leave nested bytes untouched and never silently merge/drop fields.
+    for _ in range(2):
+        db_can = Database(canonical / "study.sqlite3")
+        try:
+            words = {row["word"] for row in db_can.cards("CET6", now=int(time.time()))}
+            assert words == {"oldword"}
+            assert db_can.vocabulary_stats("CET6")["reviews"] == 1
+        finally:
+            db_can.close()
+    assert hashlib.sha256((nested / "study.sqlite3").read_bytes()).hexdigest() == nested_sha_before
+
+    # Explicitly selecting nested persists across repeated startups and keeps sentence/material_id/reading_progress/plans/exposures intact.
+    canonical_sha_before = hashlib.sha256((canonical / "study.sqlite3").read_bytes()).hexdigest()
+    assert save_active_data_root(canonical, "nested") == nested
+    assert default_data_dir() == nested
+    for _ in range(2):
+        db_nes = Database(nested / "study.sqlite3")
+        try:
+            card = [r for r in db_nes.cards("CET6", now=int(time.time())) if r["word"] == "nestedword"][0]
+            assert card["sentence"] == "Nested sentence context."
+            assert card["material_id"] == "reading-quiet-boredom"
+            assert db_nes.reading_progress("reading-quiet-boredom") == {
+                "last_question": 3,
+                "splitter_pos": 610,
+                "scroll_value": 240,
+                "single_view": 1,
+            }
+            assert db_nes.get_plan("2026-12-05") is not None
+            assert db_nes.exposure_count("reading-quiet-boredom") == 1
+        finally:
+            db_nes.close()
+    assert hashlib.sha256((canonical / "study.sqlite3").read_bytes()).hexdigest() == canonical_sha_before
+
+
+def test_legacy_listening_drafts_migration_idempotent_and_conflict_safe(tmp_path):
+    legacy_lis = tmp_path / "listening.sqlite3"
+    conn = sqlite3.connect(legacy_lis)
+    conn.executescript(
+        """CREATE TABLE listening_attempts (
+            id TEXT PRIMARY KEY, deck TEXT NOT NULL, completed INTEGER NOT NULL,
+            correct INTEGER NOT NULL, total INTEGER NOT NULL, wrong TEXT NOT NULL);
+        CREATE TABLE listening_drafts (
+            deck TEXT PRIMARY KEY, choices TEXT NOT NULL, position INTEGER NOT NULL, updated INTEGER NOT NULL);"""
+    )
+    conn.execute(
+        "INSERT INTO listening_attempts VALUES('att-1','deckhash11111111',1700000000,2,3,'[1]')"
+    )
+    conn.execute(
+        "INSERT INTO listening_drafts VALUES(?,?,?,?)",
+        ("deckhash11111111", '{"0":1}', 52000, 1700000200),
+    )
+    conn.execute(
+        "INSERT INTO listening_drafts VALUES(?,?,?,?)",
+        ("deckhash22222222", '{"0":0}', 18000, 1700000050),
+    )
+    conn.commit()
+    conn.close()
+
+    # Pre-seed a newer native in-progress draft for deckhash22222222 to test conflict preservation.
+    study = tmp_path / "study.sqlite3"
+    pre = Database(study)
+    pre.conn.execute(
+        """INSERT INTO materials(id,kind,level,title,source,license,revision,content_hash,content_json,created_at,updated_at)
+           VALUES('native-mat-2','listening','CET6','Native','src','lic','1','deckhash22222222','{}',1700000000,1700000000)"""
+    )
+    native_aid = pre.create_attempt("native-mat-2", "listening", "assisted", "CET6", 2)
+    pre.save_draft(native_aid, {"answers": {"0": 1}, "position_ms": 40000, "text": "", "current_index": 0})
+    pre.conn.execute("UPDATE attempts SET updated_at=1700000900 WHERE id=?", (native_aid,))
+    pre.conn.execute("DELETE FROM meta WHERE key IN ('legacy_listening_migrated','legacy_listening_drafts_migrated')")
+    pre.conn.commit()
+    pre.close()
+
+    # Repeated startups must migrate attempts + non-conflicting drafts idempotently without removing listening.sqlite3.
+    for _ in range(2):
+        db = Database(study)
+        try:
+            assert legacy_lis.is_file()
+            completed = db.conn.execute("SELECT * FROM attempts WHERE id='legacy:att-1'").fetchall()
+            assert len(completed) == 1
+            migrated_draft = db.conn.execute(
+                "SELECT * FROM attempts WHERE id='legacy-draft:deckhash11111111'"
+            ).fetchall()
+            assert len(migrated_draft) == 1
+            assert migrated_draft[0]["status"] == "in_progress"
+            payload = json.loads(migrated_draft[0]["draft_json"])
+            assert payload["answers"] == {"0": 1}
+            assert payload["position_ms"] == 52000
+            # Newer native draft on deckhash22222222 must not be overwritten by older legacy draft.
+            conflict_rows = db.conn.execute(
+                "SELECT * FROM attempts WHERE material_id='native-mat-2' AND status='in_progress'"
+            ).fetchall()
+            assert len(conflict_rows) == 1
+            assert conflict_rows[0]["id"] == native_aid
+            assert json.loads(conflict_rows[0]["draft_json"])["position_ms"] == 40000
+        finally:
+            db.close()

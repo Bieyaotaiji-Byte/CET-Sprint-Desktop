@@ -100,11 +100,11 @@ QT_QPA_PLATFORM=offscreen python -m cet_sprint --smoke-test
 
 ### 数据目录
 
-默认使用系统应用数据目录：
+默认使用系统单层应用数据目录（与旧版一致；若仅在旧 0.2.0 双层 `CET Sprint/CET Sprint` 目录已有数据，会自动沿用而不隐藏；若单层与双层目录同时存在，应用**不会自动合并或覆写任意数据库**，而是明确提示并在「设置 → 数据」提供无损切换，也可通过 `CET_SPRINT_DATA_DIR` 显式指定）：
 
-- macOS：`~/Library/Application Support/CET Sprint/CET Sprint`
-- Windows：`%APPDATA%\CET Sprint\CET Sprint`
-- Linux：`~/.local/share/CET Sprint/CET Sprint`
+- macOS：`~/Library/Application Support/CET Sprint`
+- Windows：`%APPDATA%\CET Sprint`
+- Linux：`~/.local/share/CET Sprint`
 
 可在“设置 → 数据”中查看并打开真实路径。也可以用环境变量覆盖，适合便携使用或测试：
 
@@ -128,7 +128,7 @@ pip install -r requirements-dev.txt
 QT_QPA_PLATFORM=offscreen python -m pytest -q
 ```
 
-测试覆盖内容校验与幂等导入、旧库迁移、备份恢复、会话恢复、重复交卷、计划生成、统计口径、主导航、阅读分栏与窄窗单栏、听力提示、写作侧栏滚动、翻译信息点勾选与设置持久化。当前为 **31 项通过**。
+测试覆盖内容校验与幂等导入、单层/双层数据目录保护与显式切换（保护原句 `sentence`/`material_id` 与阅读进度、不自动合并覆写）、旧库（含 `listening_drafts`）只读无损迁移、备份恢复、会话恢复、同 URL 严格/助学切换续播与晚到 `0` 防护、坏音频切回正常包恢复与迟到错误隔离、重复交卷、计划生成、统计口径、主导航、阅读分栏与窄窗单栏、听力提示、写作侧栏滚动、翻译信息点勾选与设置持久化。当前为 **36 项通过**。
 
 macOS 上如果 Qt 平台插件被云同步工具标记为隐藏文件，可能导致 `Could not find the Qt platform plugin "cocoa"`。测试夹具会自动复制插件规避；手动运行时执行：
 
@@ -201,10 +201,10 @@ docs/               # 实施计划、内容格式、技术笔记、截图
 
 旧版根目录的 `cet_sprint.py` / `cet_listening.py` 单文件原型已由 `cet_sprint/` 包取代。首次启动新版本会：
 
-1. 打开原 `study.sqlite3`；
+1. 打开原单层目录下的 `study.sqlite3`（若同时存在双层 `CET Sprint/CET Sprint/study.sqlite3`，不自动合并或删移原库，启动时提示并在「设置 → 数据」支持无损切换）；
 2. 保留 `cards`、`reviews` 表并迁移词卡与复习记录；
-3. 增量创建材料、题目、作答、事件、计划等新表；
-4. 注册 8 份内置示范材料。
+3. 只读无损迁移同目录旧版 `listening.sqlite3` 中的 `listening_attempts` 与 `listening_drafts`（不删移原库，保留更新的现有草稿）；
+4. 增量创建材料、题目、作答、事件、计划等新表，并注册 8 份内置示范材料。
 
 升级前建议在“资料 → 数据备份”中先导出一份备份。
 

@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (
 from .. import APP_NAME_ZH, __version__
 from ..content import ensure_demo_content, import_material
 from ..db import Database
-from ..paths import app_icon_path, default_data_dir, demo_dir, ensure_data_dirs
+from ..paths import app_icon_path, default_data_dir, demo_dir, dual_data_roots, ensure_data_dirs, save_active_data_root
 from ..ui.components import label, pill
 from ..ui.library import LibraryPage
 from ..ui.practice import PracticePage
@@ -67,6 +67,7 @@ class MainWindow(QWidget):
         dirs = ensure_data_dirs(Path(data_dir) if data_dir else default_data_dir())
         self.data_dir = dirs["root"]
         self.content_dir = dirs["content"]
+        self.dual_roots = dual_data_roots(self.data_dir)
         self.db = Database(self.data_dir / "study.sqlite3")
         self.level = self.db.get_setting("level", "CET6") if self.db.get_setting("level", "CET6") in {"CET4", "CET6"} else "CET6"
         self.exam_date = self.db.get_setting("exam_date", "2026-12-12")
@@ -310,6 +311,32 @@ class MainWindow(QWidget):
         )
         self.pages["practice"].refresh()
         self.pages["library"].refresh()
+
+    def switch_data_root(self, target: Path) -> None:
+        target = Path(target)
+        if target == self.data_dir:
+            return
+        roots = dual_data_roots(self.data_dir) or dual_data_roots(target)
+        if roots is not None:
+            canonical, nested = roots
+            choice = "nested" if target == nested else "canonical"
+            save_active_data_root(canonical, choice)
+        self.db.close()
+        dirs = ensure_data_dirs(target)
+        self.data_dir = dirs["root"]
+        self.content_dir = dirs["content"]
+        self.dual_roots = dual_data_roots(self.data_dir)
+        self.db = Database(self.data_dir / "study.sqlite3")
+        self.level = self.db.get_setting("level", "CET6") if self.db.get_setting("level", "CET6") in {"CET4", "CET6"} else "CET6"
+        self.exam_date = self.db.get_setting("exam_date", "2026-12-12")
+        self.daily_minutes = int(self.db.get_setting("daily_minutes", "60"))
+        self.font_scale = float(self.db.get_setting("font_scale", "1.0"))
+        self.level_combo.blockSignals(True)
+        self.level_combo.setCurrentText(self.level)
+        self.level_combo.blockSignals(False)
+        for page in self.pages.values():
+            if hasattr(page, "refresh"):
+                page.refresh()
 
     def restore_backup(self, path: str) -> None:
         try:

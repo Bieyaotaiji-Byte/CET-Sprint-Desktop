@@ -17,6 +17,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterable
 
+
 SCHEMA_VERSION = 2
 RATINGS = {"again": 600, "hard": 86400, "good": 259200, "easy": 604800}
 
@@ -194,60 +195,79 @@ class Database:
         row = self.conn.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
         return row["value"] if row else default
 
+    @staticmethod
+    def _open_readonly(path: Path) -> sqlite3.Connection:
+        try:
+            conn = sqlite3.connect(f"file:{path.resolve().as_posix()}?mode=ro", uri=True)
+        except sqlite3.Error:
+            conn = sqlite3.connect(str(path))
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def _ensure_legacy_material(self, deck: str, ts: int) -> str:
+        existing = self.conn.execute(
+            "SELECT id FROM materials WHERE content_hash=? AND kind='listening' LIMIT 1",
+            (deck,),
+        ).fetchone()
+        if existing:
+            return str(existing["id"])
+        material_id = f"legacy-deck-{deck[:12]}"
+        if not self.conn.execute("SELECT 1 FROM materials WHERE id=?", (material_id,)).fetchone():
+            self.conn.execute(
+                """INSERT INTO materials(id,kind,level,title,source,license,revision,
+                   content_hash,content_json,created_at,updated_at)
+                   VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+                (
+                    material_id,
+                    "listening",
+                    "CET6",
+                    "旧版听力记录",
+                    "旧版 listening.sqlite3",
+                    "本地历史数据",
+                    "legacy",
+                    deck,
+                    json.dumps({"schema": 1, "legacy": True}, ensure_ascii=False),
+                    ts,
+                    ts,
+                ),
+            )
+        return material_id
+
     def _migrate_legacy_listening(self) -> None:
-        if self.get_meta("legacy_listening_migrated") == "1":
+        attempts_done = self.get_meta("legacy_listening_migrated") == "1"
+        drafts_done = self.get_meta("legacy_listening_drafts_migrated") == "1"
+        if attempts_done and drafts_done:
             return
         legacy = self.path.parent / "listening.sqlite3"
         if not legacy.is_file() or legacy.resolve() == self.path.resolve():
-            self._set_meta("legacy_listening_migrated", "1")
             return
         try:
-            old = sqlite3.connect(str(legacy))
-            old.row_factory = sqlite3.Row
+            old = self._open_readonly(legacy)
             tables = {
                 row["name"]
                 for row in old.execute("SELECT name FROM sqlite_master WHERE type='table'")
             }
-            if "listening_attempts" not in tables:
-                old.close()
-                self._set_meta("legacy_listening_migrated", "1")
-                return
-            rows = old.execute(
-                "SELECT id,deck,completed,correct,total,wrong FROM listening_attempts"
-            ).fetchall()
+            attempt_rows = (
+                old.execute("SELECT id,deck,completed,correct,total,wrong FROM listening_attempts").fetchall()
+                if "listening_attempts" in tables
+                else []
+            )
+            draft_rows = (
+                old.execute("SELECT deck,choices,position,updated FROM listening_drafts").fetchall()
+                if "listening_drafts" in tables
+                else []
+            )
             old.close()
         except sqlite3.Error:
             return
-        imported = 0
         with self.conn:
-            for row in rows:
+            for row in attempt_rows:
                 attempt_id = f"legacy:{row['id']}"
-                if self.conn.execute(
-                    "SELECT 1 FROM attempts WHERE id=?", (attempt_id,)
-                ).fetchone():
+                if self.conn.execute("SELECT 1 FROM attempts WHERE id=?", (attempt_id,)).fetchone():
                     continue
                 deck = str(row["deck"])
-                material_id = f"legacy-deck-{deck[:12]}"
-                if not self.conn.execute(
-                    "SELECT 1 FROM materials WHERE id=?", (material_id,)
-                ).fetchone():
-                    self.conn.execute(
-                        """INSERT INTO materials(id,kind,level,title,source,license,revision,
-                           content_json,created_at,updated_at)
-                           VALUES(?,?,?,?,?,?,?,?,?,?)""",
-                        (
-                            material_id,
-                            "listening",
-                            "CET6",
-                            "旧版听力记录",
-                            "旧版 listening.sqlite3",
-                            "本地历史数据",
-                            "legacy",
-                            json.dumps({"schema": 1, "legacy": True}, ensure_ascii=False),
-                            int(row["completed"]),
-                            int(row["completed"]),
-                        ),
-                    )
+                completed = int(row["completed"] or 0)
+                material_id = self._ensure_legacy_material(deck, completed)
                 try:
                     wrong = json.loads(row["wrong"] or "[]")
                 except (TypeError, ValueError):
@@ -264,9 +284,9 @@ class Database:
                         "legacy",
                         "CET6",
                         "completed",
-                        int(row["completed"]),
-                        int(row["completed"]),
-                        int(row["completed"]),
+                        completed,
+                        completed,
+                        completed,
                         float(row["correct"]),
                         int(row["total"]),
                         0,
@@ -276,14 +296,73 @@ class Database:
                         1,
                     ),
                 )
-                imported += 1
-        if imported:
-            snapshot = legacy.with_suffix(".sqlite3.legacy")
-            try:
-                shutil.move(str(legacy), str(snapshot))
-            except OSError:
-                pass
-        self._set_meta("legacy_listening_migrated", "1")
+            for row in draft_rows:
+                deck = str(row["deck"])
+                attempt_id = f"legacy-draft:{deck}"
+                if self.conn.execute("SELECT 1 FROM attempts WHERE id=?", (attempt_id,)).fetchone():
+                    continue
+                try:
+                    raw_choices = json.loads(row["choices"] or "{}")
+                except (TypeError, ValueError):
+                    raw_choices = {}
+                clean_choices: dict[str, int] = {}
+                if isinstance(raw_choices, dict):
+                    for key, value in raw_choices.items():
+                        try:
+                            q_idx = int(key)
+                            c_idx = int(value)
+                        except (TypeError, ValueError):
+                            continue
+                        if q_idx >= 0 and c_idx >= 0:
+                            clean_choices[str(q_idx)] = c_idx
+                position = max(0, int(row["position"] or 0))
+                if not clean_choices and position <= 0:
+                    continue
+                updated = int(row["updated"] or 0) or _now()
+                material_id = self._ensure_legacy_material(deck, updated)
+                existing_draft = self.conn.execute(
+                    """SELECT id, updated_at, legacy FROM attempts
+                       WHERE material_id=? AND status='in_progress'
+                       ORDER BY updated_at DESC, rowid DESC LIMIT 1""",
+                    (material_id,),
+                ).fetchone()
+                if existing_draft is not None and (
+                    not existing_draft["legacy"] or int(existing_draft["updated_at"] or 0) >= updated
+                ):
+                    continue
+                draft_payload = {
+                    "answers": clean_choices,
+                    "position_ms": position,
+                    "text": "",
+                    "current_index": 0,
+                }
+                assistance_payload = {"mode": "assisted", "legacy_deck": deck}
+                self.conn.execute(
+                    """INSERT INTO attempts(id,material_id,kind,mode,level,status,started_at,
+                       updated_at,completed_at,score,total,duration_ms,assistance_json,
+                       draft_json,content_revision,legacy)
+                       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (
+                        attempt_id,
+                        material_id,
+                        "listening",
+                        "assisted",
+                        "CET6",
+                        "in_progress",
+                        updated,
+                        updated,
+                        None,
+                        None,
+                        len(clean_choices),
+                        0,
+                        json.dumps(assistance_payload, ensure_ascii=False),
+                        json.dumps(draft_payload, ensure_ascii=False),
+                        "legacy",
+                        1,
+                    ),
+                )
+            self._set_meta("legacy_listening_migrated", "1")
+            self._set_meta("legacy_listening_drafts_migrated", "1")
 
     # -------------------------------------------------------------- vocabulary
     def ingest_cards(self, data: str) -> tuple[int, int, int, int]:
