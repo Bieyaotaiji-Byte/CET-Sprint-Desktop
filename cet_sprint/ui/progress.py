@@ -147,8 +147,12 @@ class ProgressPage(QWidget):
         for kind, value in per_kind.items():
             if kind in {"listening", "reading"}:
                 result = f"{value['accuracy'] * 100:.0f}% · {int(value['score'])}/{int(value['total'])}"
+            elif not value["attempts"]:
+                result = "—"
+            elif value["score"] is None:
+                result = "未自评"
             else:
-                result = f"自评 {value['score']:.2f}" if value["attempts"] else "—"
+                result = f"自评 {value['score']:.2f}"
             rows.append((KIND_LABELS.get(kind, kind), str(value["attempts"]), result))
         self.kind_table.setRowCount(len(rows))
         for r, values in enumerate(rows):

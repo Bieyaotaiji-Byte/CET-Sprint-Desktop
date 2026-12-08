@@ -25,16 +25,22 @@ def progress_summary(db: Any, level: str) -> dict[str, Any]:
     completed = len(rows)
     independent = [row for row in rows if row["mode"] in {"strict", "free"}]
     assisted = [row for row in rows if row["mode"] not in {"strict", "free", "legacy"}]
-    per_kind: dict[str, dict[str, float]] = {}
+    per_kind: dict[str, dict[str, Any]] = {}
     for kind in ("listening", "reading", "writing", "translation"):
         subset = [row for row in rows if row["kind"] == kind]
         total = sum(int(row["total"] or 0) for row in subset)
-        score = sum(float(row["score"] or 0) for row in subset)
+        if kind in {"listening", "reading"}:
+            score: float | None = round(sum(float(row["score"] or 0) for row in subset), 2)
+            accuracy = round(score / total, 3) if total else 0.0
+        else:
+            rated = [float(row["score"]) for row in subset if row["score"] is not None]
+            score = round(sum(rated) / len(rated), 2) if rated else None
+            accuracy = 0.0
         per_kind[kind] = {
             "attempts": len(subset),
             "total": total,
-            "score": round(score, 2),
-            "accuracy": round(score / total, 3) if total and kind in {"listening", "reading"} else 0.0,
+            "score": score,
+            "accuracy": accuracy,
         }
     candidates = [
         (kind, value["accuracy"])
@@ -89,8 +95,10 @@ def recent_attempt_lines(db: Any, level: str, limit: int = 8) -> list[dict[str, 
         title = material["title"] if material else "已移除材料"
         if row["kind"] in {"listening", "reading"}:
             result = f"{int(row['score'] or 0)}/{int(row['total'] or 0)}"
+        elif row["score"] is None:
+            result = "未自评"
         else:
-            result = f"自评 {float(row['score'] or 0):.1f}"
+            result = f"自评 {float(row['score']):.1f}"
         out.append(
             {
                 "id": row["id"],

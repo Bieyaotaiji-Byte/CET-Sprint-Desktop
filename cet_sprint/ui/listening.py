@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import html
 import re
+import sqlite3
 import time
 
 from PySide6.QtCore import Qt, QTimer, QUrl
@@ -167,11 +168,13 @@ class ListeningPanel(QWidget):
         self.player: QMediaPlayer | None = None
         self.output: QAudioOutput | None = None
         self._duration = 0
+        self._review_rendered_duration: int | None = None
         self._expected_source = QUrl()
         self._pending_position = 0
         self._restore_target: int | None = None
         self._restore_retries = 0
         self._last_position = 0
+        self._awaiting_fresh_start = False
         self._active_key: tuple | None = None
         self._bookmarks: list[int] = []
         self.stack = QStackedWidget(self)
@@ -320,6 +323,10 @@ class ListeningPanel(QWidget):
         self.convert = button("转为自由练习", "secondary")
         self.convert.clicked.connect(self._convert_to_free)
         top.addWidget(self.convert)
+        self.restart_button = button("重做本题", "secondary")
+        self.restart_button.setToolTip("清空当前未交卷草稿并从 00:00 重新开始，保留已完成记录")
+        self.restart_button.clicked.connect(self._restart_current)
+        top.addWidget(self.restart_button)
         self.session_layout.addLayout(top)
 
         player_card = Card(padding=12)
@@ -431,6 +438,7 @@ class ListeningPanel(QWidget):
         self.speed.setEnabled(not strict)
         self.slider.setEnabled(not strict)
         self.convert.setVisible(strict)
+        self.restart_button.setVisible(not self.review_mode and self.session is not None)
         self.orig_hints.setEnabled(not strict)
         self.syn_hints.setEnabled(not strict)
         if strict:
@@ -483,6 +491,21 @@ class ListeningPanel(QWidget):
         self._pending_position = 0
         self._restore_target = None
         self._restore_retries = 0
+
+    def _known_media_duration(self) -> int:
+        if (
+            self.player is None
+            or self.audio_error
+            or self._expected_source.isEmpty()
+            or self.player.source() != self._expected_source
+        ):
+            return 0
+        dur = int(self.player.duration() or 0)
+        return dur if dur > 0 else 0
+
+    def _is_seek_target_valid(self, ms: int) -> bool:
+        duration = self._known_media_duration()
+        return duration > 0 and 0 <= int(ms) < duration
 
     def _can_seek_media(self) -> bool:
         return (
@@ -542,6 +565,7 @@ class ListeningPanel(QWidget):
 
     def _commit_restored_position(self, pos: int) -> None:
         self._cancel_pending_restore()
+        self._awaiting_fresh_start = False
         self._last_position = pos
         if not self.slider.isSliderDown():
             self.slider.setValue(pos)
@@ -566,6 +590,7 @@ class ListeningPanel(QWidget):
         position = max(0, int(self.session.position_ms)) if self.session else 0
         self._pending_position = position
         self._last_position = position
+        self._awaiting_fresh_start = position == 0
         self.play_button.setEnabled(True)
         self.submit_button.setEnabled(not self.review_mode)
         self.play_button.setText("继续" if position else "播放")
@@ -583,20 +608,35 @@ class ListeningPanel(QWidget):
             self.player.pause()
             self._save()
         else:
+            self._awaiting_fresh_start = False
             self.player.play()
 
     def _state_changed(self, _state) -> None:
         if self.player is None or self.player.source() != self._expected_source:
             return
+        if self.player.isPlaying():
+            self._awaiting_fresh_start = False
         pos = self._effective_position()
         self.play_button.setText("暂停" if self.player.isPlaying() else "继续" if pos else "播放")
-        if not self.player.isPlaying() and not self._pending_position and self._restore_target is None:
+        if (
+            not self.player.isPlaying()
+            and not self._pending_position
+            and self._restore_target is None
+            and not self._awaiting_fresh_start
+        ):
             self._save()
 
     def _media_status(self, status) -> None:
         if self.player is None or self.player.source() != self._expected_source:
             return
         if status in READY_STATUSES:
+            dur = self._known_media_duration()
+            if dur > 0:
+                self._duration = dur
+                self.slider.setRange(0, dur)
+                self._update_time()
+                if self.review_mode and self.result is not None and dur != self._review_rendered_duration:
+                    self._show_review_panel()
             self._apply_pending_position()
         elif status == QMediaPlayer.MediaStatus.EndOfMedia:
             self.play_button.setText("已播完")
@@ -624,13 +664,19 @@ class ListeningPanel(QWidget):
         self.submit_button.setEnabled(False)
         self.status.setText("音频无法解码。请检查文件或换一份材料；已保存的答案不会丢失。")
 
-    def _duration_changed(self, value: int) -> None:
-        if self.player is None or self.player.source() != self._expected_source:
+    def _duration_changed(self, _value: int) -> None:
+        if self.player is None or self._expected_source.isEmpty() or self.player.source() != self._expected_source:
             return
-        self._duration = max(0, int(value))
-        self.slider.setRange(0, self._duration)
+        dur = self._known_media_duration()
+        if dur > 0:
+            self._duration = dur
+            self.slider.setRange(0, dur)
+        else:
+            self.slider.setRange(0, 0)
         self._apply_pending_position()
         self._update_time()
+        if self.review_mode and self.result is not None and dur != self._review_rendered_duration:
+            self._show_review_panel()
 
     def _position_changed(self, value: int) -> None:
         if self.player is None or self.player.source() != self._expected_source:
@@ -645,6 +691,8 @@ class ListeningPanel(QWidget):
                 self.player.setPosition(self._restore_target)
             return
         if self._pending_position:
+            return
+        if self._awaiting_fresh_start and not self.player.isPlaying() and pos > 0:
             return
         if pos == 0 and self._last_position and not self.player.isPlaying():
             return
@@ -768,6 +816,60 @@ class ListeningPanel(QWidget):
             self.session.assistance["converted_from_strict"] = True
         self._configure_mode()
 
+    def _confirm_restart(self) -> bool:
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setWindowTitle("重做当前听力")
+        mode_hint = "严格模式将保持不变。" if self.mode == "strict" else "当前模式将保持不变。"
+        box.setText("确定清空当前未交卷的作答与播放进度，从 00:00 重新开始吗？")
+        box.setInformativeText(f"{mode_hint}已交卷的历史记录、错题和其他题组草稿都会保留。")
+        confirm_btn = box.addButton("重做本题", QMessageBox.ButtonRole.AcceptRole)
+        cancel_btn = box.addButton(QMessageBox.StandardButton.Cancel)
+        box.setDefaultButton(cancel_btn)
+        box.setEscapeButton(cancel_btn)
+        box.exec()
+        return box.clickedButton() is confirm_btn
+
+    def _restart_current(self) -> None:
+        if self.session is None or self.material is None or self.review_mode:
+            return
+        was_timer_active = self._save_timer.isActive()
+        self._save_timer.stop()
+        if not self._confirm_restart():
+            if was_timer_active:
+                self._save_timer.start()
+            return
+        try:
+            fresh = self.session.restart()
+        except (sqlite3.Error, ValueError) as exc:
+            if was_timer_active:
+                self._save_timer.start()
+            QMessageBox.warning(
+                self,
+                "重做失败",
+                f"无法重置当前未交卷草稿，已保留原有作答与进度。\n\n原因：{exc}",
+            )
+            return
+        self.session = fresh
+        self.mode = fresh.mode
+        self.result = None
+        self.review_mode = False
+        self.audio_error = False
+        self._active_key = None
+        self._bookmarks = []
+        self.blocks = []
+        self.speed.blockSignals(True)
+        self.speed.setCurrentText("1.00x")
+        self.speed.blockSignals(False)
+        if self.player is not None:
+            self.player.setPlaybackRate(1.0)
+        self._configure_mode()
+        self._build_questions()
+        self._load_media()
+        self.now_label.setText("")
+        self.review.setHtml(self._placeholder_html())
+        self._save_timer.start()
+
     # ------------------------------------------------------------------ answer
     def _select(self, index: int, choice: int) -> None:
         if self.session is None or self.review_mode:
@@ -807,6 +909,7 @@ class ListeningPanel(QWidget):
         self.result = self.main.db.get_attempt(self.session.attempt_id)
         self.mode_badge.setText(f"已交卷 · {int(result.score)}/{result.total}")
         self.submit_button.setVisible(False)
+        self.restart_button.setVisible(False)
         for block in self.blocks:
             for button_ in block.group.buttons():
                 button_.setEnabled(False)
@@ -824,10 +927,23 @@ class ListeningPanel(QWidget):
             f"{int(self.result['score'] or 0)}/{int(self.result['total'] or 0)}"
             f"<span style='font-size:12px;color:#5D7167;font-weight:400;'> · 练习成绩，非官方分数</span></div>"
         ]
+        actual_dur = self._known_media_duration()
+        self._review_rendered_duration = actual_dur
+
+        def _fmt_ms(ms: int) -> str:
+            safe = max(0, int(ms))
+            return f"{safe // 60000:02d}:{safe % 60000 // 1000:02d}"
+
         if self._bookmarks:
-            parts.append("<div style='color:#8A4F1C;'>断点：" + "、".join(
-                f"<a href='seek:{ms}'>{ms // 60000:02d}:{ms % 60000 // 1000:02d}</a>" for ms in self._bookmarks
-            ) + "</div>")
+            bm_items = []
+            for ms in self._bookmarks:
+                if actual_dur > 0 and 0 <= ms < actual_dur:
+                    bm_items.append(f"<a href='seek:{ms}'>{_fmt_ms(ms)}</a>")
+                elif actual_dur > 0:
+                    bm_items.append(f"<span>{_fmt_ms(ms)}（超出时长）</span>")
+                else:
+                    bm_items.append(f"<span>{_fmt_ms(ms)}</span>")
+            parts.append("<div style='color:#8A4F1C;'>断点：" + "、".join(bm_items) + "</div>")
         for question in self.material.get("questions", []):
             index = question["ordinal"]
             answer = answers.get(index, {})
@@ -842,11 +958,20 @@ class ListeningPanel(QWidget):
             if question.get("explanation"):
                 parts.append(f"<div style='margin:4px 0 6px 0;'>{html.escape(question['explanation'])}</div>")
             for evidence in question.get("evidence", []):
-                if evidence.get("start_ms") is not None:
-                    parts.append(
-                        f"<div><a href='seek:{evidence['start_ms']}'>回听证据 "
-                        f"{evidence['start_ms'] // 60000:02d}:{evidence['start_ms'] % 60000 // 1000:02d}</a></div>"
-                    )
+                start_ms = evidence.get("start_ms")
+                if start_ms is not None:
+                    if actual_dur > 0 and 0 <= int(start_ms) < actual_dur:
+                        parts.append(
+                            f"<div><a href='seek:{int(start_ms)}'>回听证据 {_fmt_ms(int(start_ms))}</a></div>"
+                        )
+                    elif actual_dur > 0:
+                        parts.append(
+                            f"<div style='color:#8A4F1C;'>证据时间 {_fmt_ms(int(start_ms))} 超出音频时长，无法定位</div>"
+                        )
+                    else:
+                        parts.append(
+                            f"<div style='color:#5D7167;'>证据时间 {_fmt_ms(int(start_ms))}（音频时长未知）</div>"
+                        )
             if not correct:
                 cause = answer.get("error_cause", "")
                 options = "".join(
@@ -857,12 +982,19 @@ class ListeningPanel(QWidget):
                     f"<div style='margin-top:4px;'>错因：<select id='cause-{index}'>{options}</select></div>"
                 )
         if self.material.get("segments"):
-            parts.append("<div style='margin-top:18px;font-size:16px;font-weight:700;'>听力原文 · 点击句首复听</div>")
+            header = "听力原文 · 点击句首复听" if actual_dur > 0 else "听力原文"
+            parts.append(f"<div style='margin-top:18px;font-size:16px;font-weight:700;'>{header}</div>")
             for segment in self.material["segments"]:
+                seg_ms = int(segment["start_ms"])
+                if actual_dur > 0 and 0 <= seg_ms < actual_dur:
+                    prefix = (
+                        f"<a href='seek:{seg_ms}' style='color:#5D7167;text-decoration:none;'>"
+                        f"[{_fmt_ms(seg_ms)}]</a>"
+                    )
+                else:
+                    prefix = f"<span style='color:#5D7167;'>[{_fmt_ms(seg_ms)}]</span>"
                 parts.append(
-                    f"<p style='margin:0 0 8px 0;line-height:1.6;'>"
-                    f"<a href='seek:{segment['start_ms']}' style='color:#5D7167;text-decoration:none;'>"
-                    f"[{segment['start_ms'] // 60000:02d}:{segment['start_ms'] % 60000 // 1000:02d}]</a> "
+                    f"<p style='margin:0 0 8px 0;line-height:1.6;'>{prefix} "
                     f"{html.escape(segment['text'])}</p>"
                 )
         elif self.material.get("transcript"):
@@ -873,14 +1005,26 @@ class ListeningPanel(QWidget):
 
     def _anchor(self, url: QUrl) -> None:
         text = url.toString()
-        if text.startswith("seek:"):
-            try:
-                if self.player is None:
-                    return
-                self.player.setPosition(int(text[5:]))
-                self.player.play()
-            except ValueError:
-                pass
+        if not text.startswith("seek:"):
+            return
+        try:
+            target_ms = int(text[5:])
+        except ValueError:
+            return
+        actual_dur = self._known_media_duration()
+        if actual_dur <= 0 or not self._can_seek_media() or self.player is None:
+            self.status.setText("当前音频时长未知或暂不可定位，无法跳转。")
+            return
+        if not self._is_seek_target_valid(target_ms):
+            self.status.setText(
+                f"回听位置 {target_ms // 60000:02d}:{target_ms % 60000 // 1000:02d} 超出音频时长，已忽略。"
+            )
+            return
+        self._cancel_pending_restore()
+        self._last_position = target_ms
+        self.player.setPosition(target_ms)
+        self.slider.setValue(target_ms)
+        self.player.play()
 
     def _placeholder_html(self) -> str:
         lines = [
@@ -901,9 +1045,11 @@ class ListeningPanel(QWidget):
 
     def reset_session(self) -> None:
         self._save_timer.stop()
+        self._review_rendered_duration = None
         self._expected_source = QUrl()
         self._cancel_pending_restore()
         self._last_position = 0
+        self._awaiting_fresh_start = False
         self.audio_error = False
         if self.player is not None:
             self.player.stop()

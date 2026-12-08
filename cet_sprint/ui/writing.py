@@ -1,8 +1,8 @@
 """Writing panel: prompt, outline, timer, autosaved draft and rubric self-check."""
 from __future__ import annotations
 
+import json
 import re
-import time
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
@@ -11,15 +11,18 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMessageBox,
+    QStackedWidget,
     QTextEdit,
     QVBoxLayout,
     QWidget,
-    QStackedWidget,
 )
 
 from ..content import material_from_db
 from ..session import PracticeSession
-from .components import Card, PageHeader, button, clear_layout, empty_state, label, pill, scroll_container
+from .components import Card, button, clear_layout, empty_state, label, pill, scroll_container
+
+RUBRIC_DIMS = ("任务完成", "组织连贯", "语言准确")
+UNRATED_LABEL = "未评分"
 
 
 class WritingPanel(QWidget):
@@ -106,14 +109,31 @@ class WritingPanel(QWidget):
             line.addLayout(text, 1)
             mode = QComboBox()
             mode.addItems(["训练模式", "严格模式"])
+            if unfinished:
+                mode.setCurrentIndex(1 if unfinished["mode"] == "strict" else 0)
+                mode.setEnabled(False)
             line.addWidget(mode)
-            action = button("提交草稿" if unfinished else "开始写作", "primary")
-            action.clicked.connect(
-                lambda _=False, mid=row["id"], combo=mode, aid=unfinished["id"] if unfinished else None: self.open(
-                    mid, attempt_id=aid, mode="strict" if combo.currentIndex() == 1 else "assisted"
+            if unfinished:
+                action = button("继续草稿", "primary")
+                action.clicked.connect(
+                    lambda _=False, mid=row["id"], aid=unfinished["id"], saved_mode=unfinished["mode"]: self.open(
+                        mid, attempt_id=aid, mode=saved_mode
+                    )
                 )
-            )
+            else:
+                action = button("开始写作", "primary")
+                action.clicked.connect(
+                    lambda _=False, mid=row["id"], combo=mode: self.open(
+                        mid, mode="strict" if combo.currentIndex() == 1 else "assisted"
+                    )
+                )
             line.addWidget(action)
+            if last:
+                review = button("查看上次", "secondary")
+                review.clicked.connect(
+                    lambda _=False, mid=row["id"], aid=last["id"]: self.open(mid, attempt_id=aid, review=True)
+                )
+                line.addWidget(review)
             body.addWidget(card)
 
     # --------------------------------------------------------------- session
@@ -127,6 +147,9 @@ class WritingPanel(QWidget):
         top.addWidget(self.title, 1)
         self.mode_badge = pill("", "soft")
         top.addWidget(self.mode_badge)
+        self.words = label("0 词", "muted", wrap=False)
+        self.words.setMinimumWidth(56)
+        top.addWidget(self.words)
         self.timer_label = label("00:00", "muted", wrap=False)
         self.timer_label.setMinimumWidth(110)
         top.addWidget(self.timer_label)
@@ -147,21 +170,25 @@ class WritingPanel(QWidget):
         self.outline = label("", "muted")
         self.side.body.addWidget(self.outline)
         self.side.body.addSpacing(8)
-        self.side.body.addWidget(label("字数", "pageTitle"))
-        self.words = label("0 词", "muted")
-        self.side.body.addWidget(self.words)
-        self.side.body.addSpacing(8)
         self.side.body.addWidget(label("自评量表（0–5）", "pageTitle"))
-        self.scores = []
-        for name in ("任务完成", "组织连贯", "语言准确"):
+        self.rubric_note = label("练习自评，不折算 CET 报道分。", "muted")
+        self.side.body.addWidget(self.rubric_note)
+        self.scores: list[QComboBox] = []
+        for name in RUBRIC_DIMS:
             row = QHBoxLayout()
             row.addWidget(label(name), 1)
             combo = QComboBox()
-            combo.addItems([str(i) for i in range(6)])
-            combo.setCurrentText("3")
+            combo.addItem(UNRATED_LABEL, None)
+            for val in range(6):
+                combo.addItem(str(val), val)
+            combo.setCurrentIndex(0)
             row.addWidget(combo)
             self.side.body.addLayout(row)
             self.scores.append(combo)
+        self.save_rubric_button = button("保存自评", "secondary")
+        self.save_rubric_button.clicked.connect(self._save_rubric)
+        self.save_rubric_button.hide()
+        self.side.body.addWidget(self.save_rubric_button)
         self.side.body.addStretch(1)
         self.side_scroll = scroll_container(self.side)
         self.side_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -178,27 +205,107 @@ class WritingPanel(QWidget):
         self.sample_card.hide()
         self.session_layout.addWidget(self.sample_card)
 
+    def _outline_text(self) -> str:
+        if not self.material:
+            return ""
+        return "\n".join(f"{i + 1}. {item}" for i, item in enumerate(self.material.get("outline", []))) or "本题无提纲"
+
+    def _stored_rubric(self, row) -> dict[str, int]:
+        if row is None:
+            return {}
+        for key in ("assistance_json", "draft_json"):
+            try:
+                payload = json.loads(row[key] or "{}")
+            except (TypeError, ValueError, KeyError):
+                payload = {}
+            rubric = payload.get("rubric") if isinstance(payload, dict) else None
+            if isinstance(rubric, dict) and rubric:
+                out: dict[str, int] = {}
+                for dim, val in rubric.items():
+                    if type(val) is int and 0 <= val <= 5:
+                        out[dim] = val
+                if out:
+                    return out
+        return {}
+
+    def _reset_rubric_controls(self, stored: dict[str, int] | None = None) -> None:
+        stored = stored or {}
+        for dim, combo in zip(RUBRIC_DIMS, self.scores):
+            combo.blockSignals(True)
+            val = stored.get(dim)
+            if type(val) is int and 0 <= val <= 5:
+                idx = combo.findData(val)
+                combo.setCurrentIndex(idx if idx >= 0 else 0)
+            else:
+                combo.setCurrentIndex(0)
+            combo.blockSignals(False)
+
+    def _selected_rubric(self) -> tuple[dict[str, int], bool]:
+        selected: dict[str, int] = {}
+        for dim, combo in zip(RUBRIC_DIMS, self.scores):
+            data = combo.currentData()
+            if type(data) is int and 0 <= data <= 5:
+                selected[dim] = data
+        return selected, len(selected) == len(RUBRIC_DIMS)
+
+    def _format_submitted_badge(self, row) -> str:
+        if row is None or row["score"] is None:
+            return "已提交 · 未自评"
+        return f"已提交 · 自评 {float(row['score']):.2f}/5"
+
     def open(self, material_id: str, attempt_id: str | None = None, review: bool = False, mode: str = "assisted") -> None:
+        if self.session is not None and not self.review_mode:
+            self._save()
         try:
-            self.material = material_from_db(self.main.db, material_id)
+            material = material_from_db(self.main.db, material_id)
         except KeyError:
             return
-        if self.material.get("material_type") != "writing":
+        if material.get("material_type") != "writing":
             return
-        self.mode = mode
-        self.review_mode = review
-        self.result = None
+        result_row = None
+        session = None
+        resolved_mode = mode
+        resolved_review = review
+        if review:
+            try:
+                if attempt_id is not None:
+                    result_row = self.main.db.get_attempt_for_material(
+                        attempt_id, material_id, kind="writing", status="completed"
+                    )
+                else:
+                    result_row = self.main.db.latest_completed_attempt(material_id)
+                    if result_row is None:
+                        raise ValueError("暂无已提交写作记录")
+            except ValueError as exc:
+                self.reset_session()
+                self.status.setText(str(exc))
+                self.refresh()
+                return
+            resolved_mode = result_row["mode"]
+        else:
+            try:
+                session = PracticeSession(self.main.db, material, mode=mode, resume=True, attempt_id=attempt_id)
+            except ValueError as exc:
+                self.reset_session()
+                self.status.setText(str(exc))
+                self.refresh()
+                return
+            resolved_mode = session.mode
+            if session.already_completed:
+                resolved_review = True
+                result_row = self.main.db.get_attempt(session.attempt_id)
+        self.material = material
+        self.mode = resolved_mode
+        self.review_mode = resolved_review
+        self.session = session
+        self.result = result_row
         self.sample_card.hide()
         self.title.setText(self.material["title"])
-        if review:
-            self.session = None
-            self.result = self.main.db.get_attempt(attempt_id) if attempt_id else self.main.db.latest_completed_attempt(material_id)
+        strict_active = self.mode == "strict" and not self.review_mode
+        if self.review_mode:
+            self.mode_badge.setText(self._format_submitted_badge(self.result))
         else:
-            self.session = PracticeSession(self.main.db, self.material, mode=mode, resume=True, attempt_id=attempt_id)
-            if self.session.already_completed:
-                self.review_mode = True
-                self.result = self.main.db.get_attempt(self.session.attempt_id)
-        self.mode_badge.setText("严格模式" if self.mode == "strict" and not self.review_mode else ("查看上次" if self.review_mode else "训练模式"))
+            self.mode_badge.setText("严格模式" if strict_active else "训练模式")
         clear_layout(self.prompt_card.body)
         prompt_title = label("题目", "pageTitle")
         prompt_title.setStyleSheet("font-size:15px;")
@@ -206,12 +313,11 @@ class WritingPanel(QWidget):
         self.prompt_card.body.addWidget(label(self.material["prompt"]))
         info = label(f"建议 {self.material.get('minutes', 30)} 分钟 · 至少 {self.material.get('min_words', 120)} 词", "muted")
         self.prompt_card.body.addWidget(info)
-        self.outline.setText("\n".join(f"{i + 1}. {item}" for i, item in enumerate(self.material.get("outline", []))) or "本题无提纲")
+        self.outline.setText("" if strict_active else self._outline_text())
+        self._reset_rubric_controls(self._stored_rubric(self.result) if self.review_mode else None)
         text = self.session.text if self.session else ""
         if self.review_mode and self.result is not None:
             draft = self.result["draft_json"] or "{}"
-            import json
-
             try:
                 text = json.loads(draft).get("text", "")
             except ValueError:
@@ -221,21 +327,25 @@ class WritingPanel(QWidget):
         self.editor.blockSignals(False)
         self.editor.setReadOnly(self.review_mode)
         self.editor.setVisible(True)
-        self.side.setVisible(not (self.mode == "strict" and not self.review_mode))
+        self.side.setVisible(not strict_active)
         self.submit_button.setVisible(not self.review_mode)
+        self.save_rubric_button.setVisible(self.review_mode and self.result is not None)
         self._seconds = 0
         if self.session is not None:
             self._seconds = max(0, self.session.elapsed_ms() // 1000)
-        self._timer.start()
-        self._save_timer.start()
+        if self.review_mode:
+            self._timer.stop()
+            self._save_timer.stop()
+        else:
+            self._timer.start()
+            self._save_timer.start()
         self._update_timer()
         self._update_words()
         if self.review_mode:
             self._show_sample()
-            if self.result is not None:
-                self.status.setText(f"已提交 · 自评 {float(self.result['score'] or 0):.2f}/5")
+            self.status.setText(f"{self._format_submitted_badge(self.result)}（练习自评，不折算 CET 报道分）。")
         else:
-            self.status.setText("草稿自动保存；提交前不显示范文。")
+            self.status.setText("严格模式隐藏提纲、范文与量表；草稿自动保存。" if strict_active else "草稿自动保存；提交前不显示范文。")
         self.stack.setCurrentWidget(self.session_page)
 
     def _tick(self) -> None:
@@ -290,21 +400,56 @@ class WritingPanel(QWidget):
             if answer != QMessageBox.StandardButton.Yes:
                 return
         self.session.set_text(text)
-        scores = {label: int(combo.currentText()) for label, combo in zip(("任务完成", "组织连贯", "语言准确"), self.scores)}
-        self.session.submit_text(scores)
+        rubric_to_save: dict[str, int] | None = None
+        if self.mode != "strict":
+            selected, complete = self._selected_rubric()
+            if complete:
+                rubric_to_save = selected
+        self.session.submit_text(rubric_to_save)
         self.review_mode = True
         self.result = self.main.db.get_attempt(self.session.attempt_id)
         self.editor.setReadOnly(True)
         self.submit_button.setVisible(False)
+        self.outline.setText(self._outline_text())
+        self._reset_rubric_controls(self._stored_rubric(self.result))
         self.side.setVisible(True)
-        self.mode_badge.setText(f"已提交 · 自评 {self.result['score']:.2f}/5")
-        self.status.setText("范文与量表已展开；草稿已保存。")
+        self.save_rubric_button.setVisible(True)
+        self.mode_badge.setText(self._format_submitted_badge(self.result))
+        if self.result is not None and self.result["score"] is not None:
+            self.status.setText(
+                f"范文与量表已展开；自评 {float(self.result['score']):.2f}/5 已随提交保存，可继续调整后点击「保存自评」（练习自评，不折算 CET 报道分）。"
+            )
+        else:
+            self.status.setText(
+                "范文与量表已展开；当前未自评，如需记录请选择全部 3 项后点击「保存自评」（练习自评，不折算 CET 报道分）。"
+            )
         self._timer.stop()
+        self._save_timer.stop()
         self._show_sample()
+
+    def _save_rubric(self) -> bool:
+        if not self.review_mode or self.result is None or self.material is None:
+            return False
+        selected, complete = self._selected_rubric()
+        if not complete:
+            self.status.setText("请先为全部 3 项维度选择 0–5 分后再保存自评。")
+            return False
+        score = round(sum(selected.values()) / len(selected), 2)
+        self.main.db.save_completed_rubric(
+            self.result["id"],
+            selected,
+            score=score,
+            total=len(selected),
+            material_id=self.material["id"],
+        )
+        self.result = self.main.db.get_attempt(self.result["id"])
+        self.mode_badge.setText(self._format_submitted_badge(self.result))
+        self.status.setText("自评已保存（练习自评，不折算 CET 报道分）。")
+        return True
 
     def _show_sample(self) -> None:
         clear_layout(self.sample_card.body)
-        self.sample_card.body.addWidget(label("参考范文", "pageTitle"))
+        self.sample_card.body.addWidget(label("参考范文（原创示例，非官方标准答案）", "pageTitle"))
         sample = self.material.get("sample", "")
         text = QLabel(sample or "本题未提供范文。")
         text.setWordWrap(True)
@@ -312,12 +457,15 @@ class WritingPanel(QWidget):
         text.setStyleSheet("line-height:1.6;")
         self.sample_card.body.addWidget(text)
         rubric = "、".join(self.material.get("rubric", []))
-        self.sample_card.body.addWidget(label(f"量表维度：{rubric}", "muted"))
+        self.sample_card.body.addWidget(label(f"量表维度：{rubric} · 练习自评，不折算 CET 报道分", "muted"))
         self.sample_card.show()
 
     def reset_session(self) -> None:
         self._timer.stop()
         self._save_timer.stop()
+        self._reset_rubric_controls(None)
+        self.save_rubric_button.hide()
+        self.sample_card.hide()
         self.session = None
         self.material = None
         self.result = None

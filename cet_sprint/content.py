@@ -16,6 +16,8 @@ from typing import Any
 AUDIO_EXTS = {".ogg", ".wav", ".mp3", ".m4a", ".flac", ".opus"}
 SAFE_NAME = re.compile(r"[^/\\:\x00]+\Z")
 SAFE_PARA = re.compile(r"[A-Za-z0-9_-]{1,40}\Z")
+MAX_DURATION_MS = 3_600_000
+END_MS_TOLERANCE = 250
 
 
 class ContentError(ValueError):
@@ -100,6 +102,22 @@ def _audio_meta(path: Path, raw: dict[str, Any]) -> tuple[Path, int]:
     return audio, size
 
 
+def _time_span(item: dict[str, Any], field: str, duration_ms: int) -> tuple[int, int]:
+    start = _int(item.get("start_ms"), f"{field}.start_ms", 0, MAX_DURATION_MS)
+    end = _int(item.get("end_ms"), f"{field}.end_ms", 1, MAX_DURATION_MS)
+    if start >= end:
+        raise ContentError(f"{field} 的 start_ms 必须小于 end_ms。", field)
+    if duration_ms > 0:
+        if start >= duration_ms:
+            raise ContentError(f"{field}.start_ms 超出音频时长（{duration_ms} ms）。", f"{field}.start_ms")
+        if end > duration_ms + END_MS_TOLERANCE:
+            raise ContentError(
+                f"{field}.end_ms 超出音频时长（允许末尾偏差 {END_MS_TOLERANCE} ms）。",
+                f"{field}.end_ms",
+            )
+    return start, end
+
+
 def validate_listening(raw: dict[str, Any], path: Path) -> dict[str, Any]:
     schema = raw.get("schema")
     if schema not in (1, 2):
@@ -108,22 +126,18 @@ def validate_listening(raw: dict[str, Any], path: Path) -> dict[str, Any]:
     title = _text(raw.get("title"), "title", 160)
     material_id = _material_id(raw, "listening")
     audio, size = _audio_meta(path, raw)
+    raw_duration = 0 if raw.get("duration_ms") is None else raw.get("duration_ms")
+    duration = _int(raw_duration, "duration_ms", 0, MAX_DURATION_MS)
     full_transcript = ""
     segments: list[dict[str, Any]] = []
     if schema == 2:
-        duration = _int(raw.get("duration_ms", 0), "duration_ms", 0, 3_600_000)
         if raw.get("transcript") and not isinstance(raw.get("segments"), list):
             full_transcript = _text(raw.get("transcript"), "transcript", 64000)
         else:
             for index, segment in enumerate(raw.get("segments") or []):
                 if not isinstance(segment, dict):
                     raise ContentError(f"segments[{index}] 必须是对象。", f"segments[{index}]")
-                start = _int(segment.get("start_ms"), f"segments[{index}].start_ms", 0, duration or 3_600_000)
-                end = _int(segment.get("end_ms"), f"segments[{index}].end_ms", 1, duration or 3_600_000)
-                if start >= end:
-                    raise ContentError(f"segments[{index}] 的 start 必须小于 end。", f"segments[{index}]")
-                if duration and end > duration + 250:
-                    raise ContentError(f"segments[{index}] 超出音频时长。", f"segments[{index}]")
+                start, end = _time_span(segment, f"segments[{index}]", duration)
                 text = _text(segment.get("text"), f"segments[{index}].text", 4000)
                 segments.append({"start_ms": start, "end_ms": end, "text": text})
             if segments:
@@ -135,33 +149,29 @@ def validate_listening(raw: dict[str, Any], path: Path) -> dict[str, Any]:
     questions = _validate_questions(raw.get("questions"), allow_hints=True)
     for index, question in enumerate(questions):
         for hint_index, hint in enumerate(question.get("hints", [])):
+            hint_field = f"questions[{index}].hints[{hint_index}]"
             if not isinstance(hint, dict):
-                raise ContentError(f"questions[{index}].hints[{hint_index}] 必须是对象。", "hints")
-            choice = _int(hint.get("choice"), f"questions[{index}].hints[{hint_index}].choice", 0, len(question["choices"]) - 1)
-            hint["text"] = _text(hint.get("text"), f"questions[{index}].hints[{hint_index}].text", 200)
+                raise ContentError(f"{hint_field} 必须是对象。", hint_field)
+            choice = _int(hint.get("choice"), f"{hint_field}.choice", 0, len(question["choices"]) - 1)
+            hint["text"] = _text(hint.get("text"), f"{hint_field}.text", 200)
             hint["kind"] = "synonym" if hint.get("kind") == "synonym" else "keyword"
             hint["choice"] = choice
-            cue = _text(hint.get("cue"), f"questions[{index}].hints[{hint_index}].cue", 200, required=False)
+            cue = _text(hint.get("cue"), f"{hint_field}.cue", 200, required=False)
             if cue:
                 hint["cue"] = cue
             else:
                 hint.pop("cue", None)
             if hint.get("start_ms") is not None or hint.get("end_ms") is not None:
-                hint["start_ms"] = _int(hint.get("start_ms"), f"questions[{index}].hints[{hint_index}].start_ms", 0, 3_600_000)
-                hint["end_ms"] = _int(hint.get("end_ms"), f"questions[{index}].hints[{hint_index}].end_ms", 1, 3_600_000)
-                if hint["start_ms"] >= hint["end_ms"]:
-                    raise ContentError("hint 的 start 必须小于 end。", "hints")
+                hint["start_ms"], hint["end_ms"] = _time_span(hint, hint_field, duration)
             else:
                 hint.pop("start_ms", None)
                 hint.pop("end_ms", None)
         evidence: list[dict[str, Any]] = []
         for ev_index, item in enumerate(question.get("evidence") or []):
+            ev_field = f"questions[{index}].evidence[{ev_index}]"
             if not isinstance(item, dict):
-                raise ContentError(f"questions[{index}].evidence[{ev_index}] 必须是对象。", "evidence")
-            start = _int(item.get("start_ms"), f"questions[{index}].evidence.start_ms", 0, 3_600_000)
-            end = _int(item.get("end_ms"), f"questions[{index}].evidence.end_ms", 1, 3_600_000)
-            if start >= end:
-                raise ContentError("evidence 的 start 必须小于 end。", "evidence")
+                raise ContentError(f"{ev_field} 必须是对象。", ev_field)
+            start, end = _time_span(item, ev_field, duration)
             evidence.append({"start_ms": start, "end_ms": end, "quote": str(item.get("quote") or "")[:600]})
         question["evidence"] = evidence
 

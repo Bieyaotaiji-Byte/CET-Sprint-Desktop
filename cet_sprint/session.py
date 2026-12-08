@@ -10,7 +10,7 @@ from typing import Any
 @dataclass
 class SubmitResult:
     attempt_id: str
-    score: float
+    score: float | None
     total: int
     wrong_questions: list[int] = field(default_factory=list)
     answers: list[dict[str, Any]] = field(default_factory=list)
@@ -48,28 +48,41 @@ class PracticeSession:
         self.already_completed = False
         self.assistance: dict[str, Any] = {"mode": mode}
         self._questions = list(material.get("questions", []))
-        if attempt_id:
-            row = db.get_attempt(attempt_id)
-        elif resume:
-            row = db.unfinished_attempt(self.material_id)
+        if attempt_id is not None:
+            row = db.get_attempt_for_material(attempt_id, self.material_id, kind=self.kind)
+            if row["status"] == "in_progress":
+                self.attempt_id = row["id"]
+                self.mode = row["mode"]
+                self.started_at = int(row["started_at"])
+                self.resumed = True
+                self._restore(row["draft_json"], row["assistance_json"])
+            elif row["status"] == "completed":
+                self.attempt_id = row["id"]
+                self.mode = row["mode"]
+                self.started_at = int(row["started_at"])
+                self.resumed = True
+                self.already_completed = True
+                self._restore(row["draft_json"], row["assistance_json"])
+            else:
+                raise ValueError("答题会话状态无效")
         else:
-            row = None
-        if row is not None and row["status"] == "in_progress":
-            self.attempt_id = row["id"]
-            self.mode = row["mode"]
-            self.started_at = int(row["started_at"])
-            self.resumed = True
-            self._restore(row["draft_json"], row["assistance_json"])
-        else:
-            self.attempt_id = db.create_attempt(
-                material_id=self.material_id,
-                kind=self.kind,
-                mode=mode,
-                level=self.level,
-                total=len(self._questions),
-                revision=str(material.get("revision", "")),
-                assistance=self.assistance,
-            )
+            row = db.unfinished_attempt(self.material_id) if resume else None
+            if row is not None and row["status"] == "in_progress":
+                self.attempt_id = row["id"]
+                self.mode = row["mode"]
+                self.started_at = int(row["started_at"])
+                self.resumed = True
+                self._restore(row["draft_json"], row["assistance_json"])
+            else:
+                self.attempt_id = db.create_attempt(
+                    material_id=self.material_id,
+                    kind=self.kind,
+                    mode=mode,
+                    level=self.level,
+                    total=len(self._questions),
+                    revision=str(material.get("revision", "")),
+                    assistance=self.assistance,
+                )
 
     def _restore(self, draft_json: str, assistance_json: str) -> None:
         try:
@@ -131,6 +144,30 @@ class PracticeSession:
             },
             assistance=self.assistance,
             elapsed_ms=self.elapsed_ms(),
+            material_id=self.material_id,
+        )
+
+    def restart(self) -> "PracticeSession":
+        """Atomically replace this unfinished attempt with a fresh one in the same mode."""
+        if self.already_completed:
+            raise ValueError("已交卷的练习不能重做草稿")
+        fresh_assistance: dict[str, Any] = {"mode": self.mode}
+        new_attempt_id = self.db.restart_unfinished_attempt(
+            material_id=self.material_id,
+            kind=self.kind,
+            mode=self.mode,
+            level=self.level,
+            total=len(self._questions),
+            revision=str(self.material.get("revision", "")),
+            assistance=fresh_assistance,
+            attempt_id=self.attempt_id,
+        )
+        return PracticeSession(
+            self.db,
+            self.material,
+            mode=self.mode,
+            resume=False,
+            attempt_id=new_attempt_id,
         )
 
     # ----------------------------------------------------------------- submit
@@ -184,33 +221,49 @@ class PracticeSession:
         )
 
     def submit_text(self, rubric_scores: dict[str, int] | None = None) -> SubmitResult:
-        """Submit an essay or translation. Score is the rubric average (0–5)."""
-        scores = rubric_scores or {}
-        score = round(sum(scores.values()) / len(scores), 2) if scores else 0.0
+        """Idempotently submit an essay or translation. Unrated submits store score=None, total=0."""
+        existing = self.db.get_attempt(self.attempt_id)
+        if existing is not None and existing["status"] == "completed":
+            self.already_completed = True
+            return self._result_from_row(existing, already_completed=True)
+        if self.already_completed:
+            raise ValueError("会话已交卷")
+        scores = {str(k): int(v) for k, v in (rubric_scores or {}).items() if v is not None}
+        if scores:
+            score: float | None = round(sum(scores.values()) / len(scores), 2)
+            total = len(scores)
+        else:
+            score = None
+            total = 0
         self.db.save_draft(
             self.attempt_id,
             {"answers": {}, "position_ms": 0, "text": self.text, "rubric": scores},
             assistance=self.assistance,
             elapsed_ms=self.elapsed_ms(),
         )
-        self.db.submit_attempt(
+        submitted = self.db.submit_attempt(
             self.attempt_id,
             [],
             score=score,
-            total=len(scores) if scores else 1,
+            total=total,
             duration_ms=self.elapsed_ms(),
             assistance={**self.assistance, "rubric": scores},
         )
+        if not submitted:
+            existing = self.db.get_attempt(self.attempt_id)
+            self.already_completed = True
+            return self._result_from_row(existing, already_completed=True)
         self.db.record_exposure(self.material_id, kind="attempt")
         self.already_completed = True
-        return SubmitResult(self.attempt_id, score, len(scores) if scores else 1, [], [])
+        return SubmitResult(self.attempt_id, score, total, [], [])
 
     def _result_from_row(self, row: Any, already_completed: bool = False) -> SubmitResult:
         answers = [dict(answer) for answer in self.db.attempt_answers(self.attempt_id)]
         wrong = [int(answer["ordinal"]) for answer in answers if not answer["correct"]]
+        stored_score = None if row["score"] is None else float(row["score"])
         return SubmitResult(
             self.attempt_id,
-            float(row["score"] or 0),
+            stored_score,
             int(row["total"] or 0),
             wrong,
             answers,

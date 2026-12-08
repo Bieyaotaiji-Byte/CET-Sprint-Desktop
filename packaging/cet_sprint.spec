@@ -10,6 +10,7 @@ Outputs:
   Windows dist/CET Sprint/CET Sprint.exe
   Linux   dist/CET Sprint/CET Sprint
 """
+import importlib.metadata
 import sys
 from pathlib import Path
 
@@ -17,15 +18,40 @@ ROOT = Path(SPECPATH).resolve().parent
 RESOURCES = ROOT / "cet_sprint" / "resources"
 ICON = ROOT / "packaging" / ("app.icns" if sys.platform == "darwin" else "app.ico")
 
+
+def _dependency_license_datas() -> list[tuple[str, str]]:
+    """Bundle verbatim license texts strictly for fsrs and typing_extensions."""
+    entries: list[tuple[str, str]] = []
+    for dist_name in ("fsrs", "typing_extensions"):
+        dist = importlib.metadata.distribution(dist_name)
+        found: list[Path] = []
+        for rel in dist.files or ():
+            parts = Path(str(rel)).parts
+            if not parts or not parts[0].endswith(".dist-info"):
+                continue
+            if Path(str(rel)).name.upper().startswith(("LICENSE", "COPYING")):
+                src = Path(dist.locate_file(rel))
+                if src.is_file():
+                    found.append(src)
+        if not found:
+            raise FileNotFoundError(
+                f"Missing verbatim LICENSE file in installed distribution: {dist_name}"
+            )
+        for src in sorted(set(found)):
+            entries.append((str(src), f"licenses/{dist_name}"))
+    return entries
+
+
 a = Analysis(
     [str(ROOT / "packaging" / "entry.py")],
     pathex=[str(ROOT)],
     binaries=[],
-    datas=[(str(RESOURCES), "cet_sprint/resources")],
+    datas=[(str(RESOURCES), "cet_sprint/resources"), *_dependency_license_datas()],
     hiddenimports=[
         "PySide6.QtMultimedia",
         "PySide6.QtNetwork",
         "PySide6.QtSvg",
+        "fsrs",
     ],
     hookspath=[],
     hooksconfig={},

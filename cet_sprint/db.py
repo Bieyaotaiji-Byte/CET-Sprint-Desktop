@@ -14,12 +14,22 @@ import tempfile
 import time
 import zipfile
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
+
+import fsrs
 
 
 SCHEMA_VERSION = 2
 RATINGS = {"again": 600, "hard": 86400, "good": 259200, "easy": 604800}
+FSRS_RATINGS = {
+    "again": fsrs.Rating.Again,
+    "hard": fsrs.Rating.Hard,
+    "good": fsrs.Rating.Good,
+    "easy": fsrs.Rating.Easy,
+}
+EARLY_PRACTICE_MODE = "vocab_early"
 
 CARD_COLUMNS = {
     "created_at": "INTEGER NOT NULL DEFAULT 0",
@@ -28,6 +38,8 @@ CARD_COLUMNS = {
     "material_id": "TEXT NOT NULL DEFAULT ''",
     "listening_ok": "INTEGER NOT NULL DEFAULT 0",
     "listening_bad": "INTEGER NOT NULL DEFAULT 0",
+    "fsrs_state_json": "TEXT NOT NULL DEFAULT ''",
+    "fsrs_replay_status": "TEXT NOT NULL DEFAULT ''",
 }
 REVIEW_COLUMNS = {
     "mode": "TEXT NOT NULL DEFAULT 'vocab'",
@@ -48,6 +60,8 @@ class Database:
         self.conn.execute("PRAGMA foreign_keys=ON")
         self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.execute("PRAGMA synchronous=NORMAL")
+        self.last_fsrs_replay_status: str = ""
+        self.last_rate_preserved_due: bool = False
         self.migrate()
 
     # ---------------------------------------------------------------- schema
@@ -453,24 +467,124 @@ class Database:
     def card(self, card_id: int) -> sqlite3.Row | None:
         return self.conn.execute("SELECT * FROM cards WHERE id=?", (card_id,)).fetchone()
 
-    def rate_card(self, card_id: int, rating: str, now: int | None = None, mode: str = "vocab", elapsed_ms: int = 0) -> int:
-        if rating not in RATINGS:
+    @staticmethod
+    def _utc_from_epoch(ts: int) -> datetime:
+        return datetime.fromtimestamp(int(ts), tz=timezone.utc)
+
+    def _load_or_replay_fsrs_card(
+        self,
+        card_id: int,
+        row: sqlite3.Row,
+        now: int,
+    ) -> tuple[fsrs.Card, str]:
+        """Return (fsrs.Card, replay_status) without mutating historical reviews."""
+        raw_state = (row["fsrs_state_json"] or "").strip()
+        if raw_state:
+            try:
+                loaded = fsrs.Card.from_dict(json.loads(raw_state))
+                return loaded, (row["fsrs_replay_status"] or "active")
+            except (ValueError, TypeError, KeyError):
+                return fsrs.Card(card_id=card_id), "fallback_corrupt_state"
+
+        history = self.conn.execute(
+            """SELECT id, reviewed, rating FROM reviews
+               WHERE card_id=? AND COALESCE(mode, '') != ?
+               ORDER BY reviewed ASC, id ASC""",
+            (card_id, EARLY_PRACTICE_MODE),
+        ).fetchall()
+        if not history:
+            return fsrs.Card(card_id=card_id), "fresh"
+
+        replay_scheduler = fsrs.Scheduler(enable_fuzzing=False)
+        card = fsrs.Card(card_id=card_id)
+        for item in history:
+            hist_rating = item["rating"]
+            hist_ts = item["reviewed"]
+            if (
+                hist_rating not in FSRS_RATINGS
+                or type(hist_ts) is not int
+                or hist_ts <= 0
+                or hist_ts > now
+            ):
+                return fsrs.Card(card_id=card_id), "fallback_invalid_history"
+            try:
+                card, _ = replay_scheduler.review_card(
+                    card, FSRS_RATINGS[hist_rating], self._utc_from_epoch(hist_ts)
+                )
+            except (ValueError, TypeError, OverflowError):
+                return fsrs.Card(card_id=card_id), "fallback_invalid_history"
+        return card, "replayed"
+
+    def rate_card(
+        self,
+        card_id: int,
+        rating: str,
+        now: int | None = None,
+        mode: str = "vocab",
+        elapsed_ms: int = 0,
+        *,
+        enable_fuzzing: bool = False,
+        preserve_future_due: bool = False,
+    ) -> int:
+        if rating not in FSRS_RATINGS:
             raise ValueError("未知复习评分")
-        now = _now() if now is None else now
-        due = now + RATINGS[rating]
-        with self.conn:
-            row = self.conn.execute("SELECT active_miss FROM cards WHERE id=?", (card_id,)).fetchone()
+        now = _now() if now is None else int(now)
+        import uuid
+
+        savepoint = f"rate_card_{uuid.uuid4().hex[:12]}"
+        started_tx = not self.conn.in_transaction
+        if started_tx:
+            self.conn.execute("BEGIN IMMEDIATE")
+        else:
+            self.conn.execute(f"SAVEPOINT {savepoint}")
+        try:
+            row = self.conn.execute(
+                "SELECT id, due, active_miss, fsrs_state_json, fsrs_replay_status FROM cards WHERE id=?",
+                (card_id,),
+            ).fetchone()
             if row is None:
                 raise ValueError("词卡不存在")
+            old_due = int(row["due"] or 0)
             miss = 1 if rating == "again" else (0 if rating in {"good", "easy"} else row["active_miss"])
+            if preserve_future_due and old_due > now:
+                due = old_due
+                state_json = row["fsrs_state_json"] or ""
+                replay_status = row["fsrs_replay_status"] or ""
+                preserved = True
+                review_mode = EARLY_PRACTICE_MODE
+            else:
+                card, replay_status = self._load_or_replay_fsrs_card(card_id, row, now)
+                scheduler = fsrs.Scheduler(enable_fuzzing=enable_fuzzing)
+                next_card, _ = scheduler.review_card(
+                    card, FSRS_RATINGS[rating], self._utc_from_epoch(now)
+                )
+                due = int(next_card.due.timestamp())
+                state_json = json.dumps(next_card.to_dict(), ensure_ascii=False, separators=(",", ":"))
+                preserved = False
+                review_mode = mode
             self.conn.execute(
-                "UPDATE cards SET due=?,lapses=lapses+?,active_miss=?,updated_at=? WHERE id=?",
-                (due, int(rating == "again"), miss, now, card_id),
+                """UPDATE cards SET due=?, lapses=lapses+?, active_miss=?, updated_at=?,
+                   fsrs_state_json=?, fsrs_replay_status=? WHERE id=?""",
+                (due, int(rating == "again"), miss, now, state_json, replay_status, card_id),
             )
             self.conn.execute(
                 "INSERT INTO reviews(card_id,reviewed,rating,due,mode,elapsed_ms) VALUES(?,?,?,?,?,?)",
-                (card_id, now, rating, due, mode, int(elapsed_ms)),
+                (card_id, now, rating, due, review_mode, int(elapsed_ms)),
             )
+            if started_tx:
+                self.conn.execute("COMMIT")
+            else:
+                self.conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+        except BaseException:
+            if self.conn.in_transaction:
+                if started_tx:
+                    self.conn.execute("ROLLBACK")
+                else:
+                    self.conn.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+                    self.conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+            raise
+        self.last_fsrs_replay_status = replay_status
+        self.last_rate_preserved_due = preserved
         return due
 
     def vocabulary_stats(self, level: str) -> dict[str, int]:
@@ -626,6 +740,25 @@ class Database:
     def get_attempt(self, attempt_id: str) -> sqlite3.Row | None:
         return self.conn.execute("SELECT * FROM attempts WHERE id=?", (attempt_id,)).fetchone()
 
+    def get_attempt_for_material(
+        self,
+        attempt_id: str,
+        material_id: str,
+        kind: str | None = None,
+        *,
+        status: str | None = None,
+    ) -> sqlite3.Row:
+        row = self.get_attempt(attempt_id)
+        if row is None:
+            raise ValueError("答题会话不存在")
+        if row["material_id"] != material_id:
+            raise ValueError("会话与当前材料不匹配")
+        if kind is not None and row["kind"] != kind:
+            raise ValueError("会话类型与当前材料不匹配")
+        if status is not None and row["status"] != status:
+            raise ValueError("答题会话状态不符合要求")
+        return row
+
     def unfinished_attempt(self, material_id: str) -> sqlite3.Row | None:
         return self.conn.execute(
             """SELECT * FROM attempts WHERE material_id=? AND status='in_progress'
@@ -652,8 +785,15 @@ class Database:
         draft: dict[str, Any],
         assistance: dict[str, Any] | None = None,
         elapsed_ms: int = 0,
+        material_id: str | None = None,
     ) -> None:
         with self.conn:
+            if material_id is not None:
+                row = self.conn.execute(
+                    "SELECT material_id FROM attempts WHERE id=?", (attempt_id,)
+                ).fetchone()
+                if row is not None and row["material_id"] != material_id:
+                    raise ValueError("会话与当前材料不匹配")
             self.conn.execute(
                 """UPDATE attempts SET draft_json=?, updated_at=?, duration_ms=?,
                    assistance_json=COALESCE(?,assistance_json) WHERE id=? AND status='in_progress'""",
@@ -666,11 +806,93 @@ class Database:
                 ),
             )
 
+    def restart_unfinished_attempt(
+        self,
+        material_id: str,
+        kind: str,
+        mode: str,
+        level: str,
+        total: int,
+        revision: str = "",
+        assistance: dict[str, Any] | None = None,
+        attempt_id: str | None = None,
+    ) -> str:
+        """Atomically replace unfinished draft(s) for one material with a fresh attempt.
+
+        Preserves completed attempts, attempt_answers, and drafts of all other materials.
+        Rejects a cross-material or already-completed attempt_id before mutating any row.
+        """
+        import uuid
+
+        new_attempt_id = uuid.uuid4().hex
+        savepoint = f"restart_attempt_{uuid.uuid4().hex[:12]}"
+        now = _now()
+        started_tx = not self.conn.in_transaction
+        if started_tx:
+            self.conn.execute("BEGIN IMMEDIATE")
+        else:
+            self.conn.execute(f"SAVEPOINT {savepoint}")
+        try:
+            if attempt_id is not None:
+                row = self.conn.execute(
+                    "SELECT id, material_id, status FROM attempts WHERE id=?",
+                    (attempt_id,),
+                ).fetchone()
+                if row is None:
+                    raise ValueError("答题会话不存在")
+                if row["material_id"] != material_id:
+                    raise ValueError("会话与当前材料不匹配")
+                if row["status"] != "in_progress":
+                    raise ValueError("只能重做未交卷的练习")
+            self.conn.execute(
+                """DELETE FROM events
+                   WHERE attempt_id IN (
+                       SELECT id FROM attempts WHERE material_id=? AND status='in_progress'
+                   )""",
+                (material_id,),
+            )
+            self.conn.execute(
+                "DELETE FROM attempts WHERE material_id=? AND status='in_progress'",
+                (material_id,),
+            )
+            self.conn.execute(
+                """INSERT INTO attempts(id,material_id,kind,mode,level,status,started_at,
+                   updated_at,total,assistance_json,draft_json,content_revision)
+                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (
+                    new_attempt_id,
+                    material_id,
+                    kind,
+                    mode,
+                    level,
+                    "in_progress",
+                    now,
+                    now,
+                    total,
+                    json.dumps(assistance if assistance is not None else {"mode": mode}, ensure_ascii=False),
+                    "{}",
+                    revision,
+                ),
+            )
+            if started_tx:
+                self.conn.execute("COMMIT")
+            else:
+                self.conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+        except BaseException:
+            if self.conn.in_transaction:
+                if started_tx:
+                    self.conn.execute("ROLLBACK")
+                else:
+                    self.conn.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+                    self.conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+            raise
+        return new_attempt_id
+
     def submit_attempt(
         self,
         attempt_id: str,
         answers: Iterable[dict[str, Any]],
-        score: float,
+        score: float | None,
         total: int,
         duration_ms: int,
         assistance: dict[str, Any] | None = None,
@@ -691,7 +913,7 @@ class Database:
                    updated_at=?, duration_ms=?, assistance_json=COALESCE(?,assistance_json)
                    WHERE id=? AND status='in_progress'""",
                 (
-                    float(score),
+                    None if score is None else float(score),
                     int(total),
                     completed_at,
                     completed_at,
@@ -719,6 +941,56 @@ class Database:
                     ),
                 )
         return True
+
+    def save_completed_rubric(
+        self,
+        attempt_id: str,
+        rubric_scores: dict[str, int],
+        score: float,
+        total: int,
+        material_id: str | None = None,
+    ) -> None:
+        """Update rubric/score fields only for a completed writing attempt."""
+        if not rubric_scores or any(type(v) is not int or not 0 <= v <= 5 for v in rubric_scores.values()):
+            raise ValueError("自评分数必须是 0–5 的整数")
+        with self.conn:
+            row = self.conn.execute(
+                "SELECT id, material_id, kind, status, draft_json, assistance_json FROM attempts WHERE id=?",
+                (attempt_id,),
+            ).fetchone()
+            if row is None:
+                raise ValueError("答题会话不存在")
+            if row["status"] != "completed" or row["kind"] != "writing":
+                raise ValueError("只能更新已提交写作记录的自评")
+            if material_id is not None and row["material_id"] != material_id:
+                raise ValueError("会话与当前写作材料不匹配")
+            try:
+                draft = json.loads(row["draft_json"] or "{}")
+                if not isinstance(draft, dict):
+                    draft = {}
+            except ValueError:
+                draft = {}
+            try:
+                assistance = json.loads(row["assistance_json"] or "{}")
+                if not isinstance(assistance, dict):
+                    assistance = {}
+            except ValueError:
+                assistance = {}
+            clean_rubric = {str(k): int(v) for k, v in rubric_scores.items()}
+            draft["rubric"] = clean_rubric
+            assistance["rubric"] = clean_rubric
+            self.conn.execute(
+                """UPDATE attempts SET score=?, total=?, draft_json=?, assistance_json=?, updated_at=?
+                   WHERE id=? AND status='completed' AND kind='writing'""",
+                (
+                    float(score),
+                    int(total),
+                    json.dumps(draft, ensure_ascii=False),
+                    json.dumps(assistance, ensure_ascii=False),
+                    _now(),
+                    attempt_id,
+                ),
+            )
 
     def attempt_answers(self, attempt_id: str) -> list[sqlite3.Row]:
         return self.conn.execute(

@@ -88,3 +88,110 @@ def test_shared_demo_audio_is_not_mutated(db, tmp_path, demo_dir):
     before = (demo_dir / "listening-demo.wav").read_bytes()
     import_material(db, tmp_path / "content", demo_dir / "listening-demo.json", "listening")
     assert (demo_dir / "listening-demo.wav").read_bytes() == before
+
+
+def _make_2s_wav(path):
+    import wave
+
+    with wave.open(str(path), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(8000)
+        wf.writeframes(b"\x00\x00" * (8000 * 2))
+
+
+def test_listening_interval_bounds_validation_on_2s_synthetic_wav(tmp_path):
+    wav = tmp_path / "short-2s.wav"
+    _make_2s_wav(wav)
+    pack_path = tmp_path / "pack.json"
+
+    def base_pack(**overrides):
+        pack = {
+            "schema": 2,
+            "id": "synth-2s",
+            "level": "CET6",
+            "title": "Synthetic 2s Listening",
+            "audio": "short-2s.wav",
+            "duration_ms": 2000,
+            "segments": [
+                {"start_ms": 0, "end_ms": 1000, "text": "Zero point line."},
+                {"start_ms": 1000, "end_ms": 2250, "text": "End tolerance line."},
+            ],
+            "questions": [
+                {
+                    "id": "q1",
+                    "prompt": "What is stated?",
+                    "choices": ["Option A", "Option B"],
+                    "correct": 0,
+                    "evidence": [{"start_ms": 0, "end_ms": 2000, "quote": "Zero point line."}],
+                    "hints": [{"start_ms": 0, "end_ms": 2250, "choice": 0, "text": "Option A", "cue": "Zero"}],
+                }
+            ],
+        }
+        pack.update(overrides)
+        return pack
+
+    # Valid zero point, exact end, and 250ms trailing tolerance pass.
+    valid = validate_listening(base_pack(), pack_path)
+    assert valid["duration_ms"] == 2000
+
+    # Out-of-bounds evidence rejected with exact field path.
+    bad_ev = base_pack()
+    bad_ev["questions"][0]["evidence"] = [{"start_ms": 99000, "end_ms": 101000, "quote": "QA"}]
+    with pytest.raises(ContentError) as exc:
+        validate_listening(bad_ev, pack_path)
+    assert exc.value.field == "questions[0].evidence[0].start_ms"
+
+    # Out-of-bounds hints rejected with exact field path.
+    bad_hint = base_pack()
+    bad_hint["questions"][0]["hints"] = [
+        {"start_ms": 99000, "end_ms": 101000, "choice": 0, "text": "QA", "cue": "QA"}
+    ]
+    with pytest.raises(ContentError) as exc:
+        validate_listening(bad_hint, pack_path)
+    assert exc.value.field == "questions[0].hints[0].start_ms"
+
+    # Start at exact duration_ms (2000) is out of bounds.
+    bad_start_edge = base_pack()
+    bad_start_edge["questions"][0]["evidence"] = [{"start_ms": 2000, "end_ms": 2100, "quote": "edge"}]
+    with pytest.raises(ContentError) as exc:
+        validate_listening(bad_start_edge, pack_path)
+    assert exc.value.field == "questions[0].evidence[0].start_ms"
+
+    # End beyond duration_ms + 250ms tolerance is rejected.
+    bad_end_tol = base_pack()
+    bad_end_tol["questions"][0]["hints"] = [
+        {"start_ms": 1500, "end_ms": 2251, "choice": 0, "text": "QA", "cue": "QA"}
+    ]
+    with pytest.raises(ContentError) as exc:
+        validate_listening(bad_end_tol, pack_path)
+    assert exc.value.field == "questions[0].hints[0].end_ms"
+
+    # Inverted interval rejected with exact field path.
+    inverted = base_pack()
+    inverted["questions"][0]["evidence"] = [{"start_ms": 1200, "end_ms": 1200, "quote": "eq"}]
+    with pytest.raises(ContentError) as exc:
+        validate_listening(inverted, pack_path)
+    assert exc.value.field == "questions[0].evidence[0]"
+
+    # Legacy schema 2 with duration_ms=0 and schema 1 without duration remain importable.
+    legacy_s2 = base_pack(duration_ms=0)
+    legacy_s2["questions"][0]["evidence"] = [{"start_ms": 99000, "end_ms": 101000, "quote": "legacy"}]
+    assert validate_listening(legacy_s2, pack_path)["duration_ms"] == 0
+
+    legacy_s1 = {
+        "schema": 1,
+        "title": "Legacy Schema 1",
+        "audio": "short-2s.wav",
+        "transcript": "Full legacy transcript.",
+        "questions": [
+            {
+                "id": "q1",
+                "prompt": "Legacy Q?",
+                "choices": ["A", "B"],
+                "correct": 0,
+                "evidence": [{"start_ms": 5000, "end_ms": 8000, "quote": "legacy"}],
+            }
+        ],
+    }
+    assert validate_listening(legacy_s1, pack_path)["duration_ms"] == 0

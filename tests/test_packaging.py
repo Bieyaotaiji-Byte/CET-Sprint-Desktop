@@ -96,3 +96,25 @@ def test_check_linux_glibc_real_readelf_on_system_binary(tmp_path):
         build_mod.check_linux_glibc(bundle, max_glibc="2.0")
     assert "python-bin" in str(exc.value)
     assert "GLIBC_2.0" in str(exc.value)
+
+
+
+def test_pyinstaller_spec_bundles_only_fsrs_and_typing_extensions_licenses():
+    spec_path = ROOT / "packaging" / "cet_sprint.spec"
+    source = spec_path.read_text(encoding="utf-8")
+    ns: dict[str, object] = {"SPECPATH": str(spec_path.parent)}
+    # Extract and execute only up to the Analysis(...) call so we can test the helper cleanly.
+    helper_src = source.split("\na = Analysis(", 1)[0]
+    exec(compile(helper_src, str(spec_path), "exec"), ns)
+    datas = ns["_dependency_license_datas"]()
+    dests = {dest for _, dest in datas}
+    assert dests == {"licenses/fsrs", "licenses/typing_extensions"}
+    by_dest: dict[str, list[Path]] = {}
+    for src, dest in datas:
+        fp = Path(src)
+        assert fp.is_file()
+        by_dest.setdefault(dest, []).append(fp)
+    fsrs_text = "\n".join(fp.read_text(encoding="utf-8") for fp in by_dest["licenses/fsrs"])
+    te_text = "\n".join(fp.read_text(encoding="utf-8") for fp in by_dest["licenses/typing_extensions"])
+    assert "MIT License" in fsrs_text and "Open Spaced Repetition" in fsrs_text
+    assert "PYTHON SOFTWARE FOUNDATION LICENSE VERSION 2" in te_text

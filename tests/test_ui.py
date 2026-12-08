@@ -348,7 +348,7 @@ def test_dual_root_startup_cancel_and_explicit_choice(tmp_path, monkeypatch):
     import hashlib
     import sqlite3
     from PySide6.QtCore import QStandardPaths
-    from PySide6.QtWidgets import QMessageBox
+    from PySide6.QtWidgets import QLabel, QMessageBox
     import cet_sprint.app as app_mod
     from cet_sprint.db import Database
     from cet_sprint.paths import ACTIVE_ROOT_FILE, read_active_data_root
@@ -613,4 +613,787 @@ def test_switch_data_root_active_sessions_isolated_and_flush_failure_aborts(qtbo
     listening.blocks[0].group.button(1).click()
     listening._save()
     assert window.db.unfinished_attempt("listening-urban-trees") is not None
+    window.close()
+
+
+def test_writing_strict_resume_unrated_zero_rubric_cross_prompt_and_history(qtbot, tmp_path, monkeypatch):
+    import json
+    from PySide6.QtCore import QEvent
+    from PySide6.QtWidgets import QApplication, QComboBox, QMessageBox, QPushButton
+
+    data_dir = tmp_path / "writing-data"
+    win1 = MainWindow(data_dir)
+    qtbot.addWidget(win1)
+    win1.show()
+
+    # Add a second synthetic CET6 writing material for cross-prompt isolation checks.
+    win1.db.upsert_material(
+        {
+            "id": "writing-synth-b",
+            "kind": "original",
+            "material_type": "writing",
+            "level": "CET6",
+            "title": "Synthetic Prompt B",
+            "prompt": "Write a short reflection on independent study.",
+            "minutes": 25,
+            "min_words": 120,
+            "outline": ["Point 1", "Point 2"],
+            "rubric": ["任务完成", "组织连贯", "语言准确"],
+            "sample": "Original synthetic sample B.",
+            "source": "Synthetic",
+            "license": "test",
+        }
+    )
+
+    # 1) Strict mode: pre-submit hides outline/sample/rubric, keeps words & timer visible.
+    win1.open_material("writing", "writing-failure-learning", mode="strict")
+    qtbot.wait(50)
+    wp1 = win1.pages["practice"].panels["writing"]
+    assert wp1.mode == "strict"
+    assert wp1.mode_badge.text() == "严格模式"
+    assert not wp1.side.isVisible()
+    assert not wp1.sample_card.isVisible()
+    assert wp1.outline.text() == ""
+    assert wp1.words.isVisible()
+    assert wp1.timer_label.isVisible()
+    wp1.editor.setPlainText("Failure exposes concrete gaps that comfortable success hides.")
+    assert wp1.words.text() == "8 词"
+    wp1._save()
+    strict_aid = wp1.session.attempt_id
+
+    # Seed an assisted draft on Prompt B as well.
+    wp1._close()
+    win1.open_material("writing", "writing-synth-b", mode="assisted")
+    qtbot.wait(50)
+    wp1.editor.setPlainText("Independent study requires honest tracking.")
+    wp1._save()
+    assisted_aid = wp1.session.attempt_id
+    wp1._close()
+    win1.close()
+
+    # 2) Reopen app on same SQLite, click "继续草稿" in writing list for strict & assisted drafts.
+    win2 = MainWindow(data_dir)
+    qtbot.addWidget(win2)
+    win2.show()
+    win2.open_practice("writing")
+    wp2 = win2.pages["practice"].panels["writing"]
+    QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    qtbot.wait(50)
+
+    draft_btns = [b for b in wp2.list_body.findChildren(QPushButton) if b.text() == "继续草稿"]
+    assert len(draft_btns) == 2
+    assert not [b for b in wp2.list_body.findChildren(QPushButton) if b.text() == "提交草稿"]
+
+    # Click the card for writing-failure-learning (find card containing its title).
+    strict_btn = None
+    assisted_btn = None
+    for card in wp2.list_body.findChildren(QPushButton):
+        if card.text() != "继续草稿":
+            continue
+        parent_texts = " ".join(lbl.text() for lbl in card.parentWidget().findChildren(type(wp2.title)))
+        if "Learning from Failure" in parent_texts:
+            strict_btn = card
+        elif "Synthetic Prompt B" in parent_texts:
+            assisted_btn = card
+    assert strict_btn is not None and assisted_btn is not None
+
+    # Resume assisted draft via list button.
+    assisted_btn.click()
+    qtbot.wait(50)
+    assert wp2.session.attempt_id == assisted_aid
+    assert wp2.mode == "assisted"
+    assert wp2.mode_badge.text() == "训练模式"
+    assert wp2.side.isVisible()
+    assert all(c.currentData() is None for c in wp2.scores)
+    wp2._close()
+    QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    qtbot.wait(30)
+
+    # Re-locate strict button after refresh and resume strict draft via list button.
+    strict_btn = next(
+        b for b in wp2.list_body.findChildren(QPushButton)
+        if b.text() == "继续草稿"
+        and "Learning from Failure" in " ".join(lbl.text() for lbl in b.parentWidget().findChildren(type(wp2.title)))
+    )
+    strict_btn.click()
+    qtbot.wait(50)
+    assert wp2.session.attempt_id == strict_aid
+    assert wp2.mode == "strict"
+    assert wp2.mode_badge.text() == "严格模式"
+    assert not wp2.side.isVisible()
+    assert not wp2.sample_card.isVisible()
+    assert wp2.outline.text() == ""
+    assert wp2.words.isVisible()
+    assert wp2.timer_label.isVisible()
+
+    # 3) Cancel submit (< 1 min dialog returns No): draft stays in_progress & editable.
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **kw: QMessageBox.StandardButton.No)
+    wp2._submit()
+    assert not wp2.review_mode
+    assert win2.db.get_attempt(strict_aid)["status"] == "in_progress"
+    assert wp2._timer.isActive()
+
+    # 4) Confirm strict submit: stores score=None, total=0, rubric={}, displays "已提交 · 未自评".
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **kw: QMessageBox.StandardButton.Yes)
+    wp2._submit()
+    qtbot.wait(50)
+    row = win2.db.get_attempt(strict_aid)
+    assert row["status"] == "completed"
+    assert row["score"] is None
+    assert row["total"] == 0
+    assert json.loads(row["draft_json"])["rubric"] == {}
+    assert json.loads(row["assistance_json"])["rubric"] == {}
+    assert wp2.mode_badge.text() == "已提交 · 未自评"
+    assert wp2.side.isVisible()
+    assert wp2.sample_card.isVisible()
+    assert wp2.save_rubric_button.isVisible()
+    assert "练习自评，不折算 CET 报道分" in wp2.rubric_note.text()
+    assert all(c.currentData() is None for c in wp2.scores)
+    orig_completed_at = row["completed_at"]
+
+    # Progress page displays "未自评" instead of 0.00.
+    win2.go("progress")
+    qtbot.wait(40)
+    prog = win2.pages["progress"]
+    writing_cells = [
+        prog.kind_table.item(r, 2).text()
+        for r in range(prog.kind_table.rowCount())
+        if prog.kind_table.item(r, 0).text() == "写作"
+    ]
+    assert writing_cells == ["未自评"]
+    win2.open_practice("writing")
+
+    # 5) Partial rating rejected without DB mutation; explicit 0/0/0 saved; repeated save 4/4/5 works.
+    wp2.scores[0].setCurrentIndex(wp2.scores[0].findData(4))
+    wp2.scores[1].setCurrentIndex(wp2.scores[1].findData(3))
+    assert wp2._save_rubric() is False
+    assert win2.db.get_attempt(strict_aid)["score"] is None
+
+    for combo in wp2.scores:
+        combo.setCurrentIndex(combo.findData(0))
+    assert wp2._save_rubric() is True
+    row_zero = win2.db.get_attempt(strict_aid)
+    assert row_zero["score"] == 0.0 and row_zero["total"] == 3
+    assert row_zero["completed_at"] == orig_completed_at
+    assert wp2.mode_badge.text() == "已提交 · 自评 0.00/5"
+
+    for combo, val in zip(wp2.scores, (4, 4, 5)):
+        combo.setCurrentIndex(combo.findData(val))
+    assert wp2._save_rubric() is True
+    row_upd = win2.db.get_attempt(strict_aid)
+    assert row_upd["score"] == 4.33 and row_upd["total"] == 3
+    assert row_upd["completed_at"] == orig_completed_at
+    assert "Failure exposes concrete gaps" in json.loads(row_upd["draft_json"])["text"]
+
+    # 6) Cross-prompt isolation: opening Prompt B resets all rubric combos to "未评分" (None).
+    wp2.open("writing-synth-b", attempt_id=assisted_aid, mode="assisted")
+    qtbot.wait(40)
+    assert all(c.currentData() is None for c in wp2.scores)
+    assert not wp2.save_rubric_button.isVisible()
+
+    # 7) Legacy historical completed writing record (3.00/5) opens cleanly in review mode.
+    legacy_aid = win2.db.create_attempt("writing-synth-b", "writing", "assisted", "CET6", 3)
+    win2.db.save_draft(
+        legacy_aid,
+        {"answers": {}, "position_ms": 0, "text": "Legacy essay text.", "rubric": {"任务完成": 3, "组织连贯": 3, "语言准确": 3}},
+        assistance={"mode": "assisted", "rubric": {"任务完成": 3, "组织连贯": 3, "语言准确": 3}},
+    )
+    win2.db.submit_attempt(
+        legacy_aid, [], score=3.0, total=3, duration_ms=120000,
+        assistance={"mode": "assisted", "rubric": {"任务完成": 3, "组织连贯": 3, "语言准确": 3}},
+    )
+    wp2.open("writing-synth-b", attempt_id=legacy_aid, review=True)
+    qtbot.wait(40)
+    assert wp2.mode_badge.text() == "已提交 · 自评 3.00/5"
+    assert [c.currentData() for c in wp2.scores] == [3, 3, 3]
+    assert wp2.editor.toPlainText() == "Legacy essay text."
+    win2.close()
+
+
+def test_writing_submit_status_messages_assisted_full_zero_partial_and_strict(qtbot, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **kw: QMessageBox.StandardButton.Yes)
+    window = MainWindow(tmp_path / "writing-status-data")
+    qtbot.addWidget(window)
+    window.show()
+    wp = window.pages["practice"].panels["writing"]
+
+    # 1) Assisted + all 3 filled (4/4/5) -> status confirms self-rating saved with submit.
+    window.open_material("writing", "writing-failure-learning", mode="assisted")
+    qtbot.wait(40)
+    wp.editor.setPlainText("Assisted full rating submission.")
+    for combo, val in zip(wp.scores, (4, 4, 5)):
+        combo.setCurrentIndex(combo.findData(val))
+    wp._submit()
+    assert wp.mode_badge.text() == "已提交 · 自评 4.33/5"
+    assert "自评 4.33/5 已随提交保存" in wp.status.text()
+    assert window.db.get_attempt(wp.session.attempt_id)["score"] == 4.33
+
+    # 2) Assisted + all 3 filled with 0/0/0 -> status confirms 0.00/5 saved with submit.
+    wp.open("writing-failure-learning", mode="assisted")
+    qtbot.wait(40)
+    wp.editor.setPlainText("Assisted all-zero rating submission.")
+    for combo in wp.scores:
+        combo.setCurrentIndex(combo.findData(0))
+    wp._submit()
+    assert wp.mode_badge.text() == "已提交 · 自评 0.00/5"
+    assert "自评 0.00/5 已随提交保存" in wp.status.text()
+    assert window.db.get_attempt(wp.session.attempt_id)["score"] == 0.0
+
+    # 3) Assisted + missing 1 (only 2 selected) -> saved unrated (NULL) with unrated guidance status.
+    wp.open("writing-failure-learning", mode="assisted")
+    qtbot.wait(40)
+    wp.editor.setPlainText("Assisted partial rating submission.")
+    wp.scores[0].setCurrentIndex(wp.scores[0].findData(4))
+    wp.scores[1].setCurrentIndex(wp.scores[1].findData(3))
+    wp._submit()
+    assert wp.mode_badge.text() == "已提交 · 未自评"
+    assert "当前未自评" in wp.status.text()
+    assert window.db.get_attempt(wp.session.attempt_id)["score"] is None
+
+    # 4) Strict mode -> pre-submit hides side/sample/outline; submit is unrated with unrated guidance,
+    #    and post-submit explicit self-rating still works.
+    wp.open("writing-failure-learning", mode="strict")
+    qtbot.wait(40)
+    assert not wp.side.isVisible()
+    assert not wp.sample_card.isVisible()
+    assert wp.outline.text() == ""
+    wp.editor.setPlainText("Strict submission before post-submit rating.")
+    wp._submit()
+    assert wp.mode_badge.text() == "已提交 · 未自评"
+    assert "当前未自评" in wp.status.text()
+    assert window.db.get_attempt(wp.session.attempt_id)["score"] is None
+    for combo, val in zip(wp.scores, (3, 4, 5)):
+        combo.setCurrentIndex(combo.findData(val))
+    assert wp._save_rubric() is True
+    assert wp.mode_badge.text() == "已提交 · 自评 4.00/5"
+    window.close()
+
+
+def test_writing_open_rejects_cross_prompt_and_bad_attempt_id_in_review_and_session(qtbot, tmp_path):
+    window = MainWindow(tmp_path / "writing-cross-guard")
+    qtbot.addWidget(window)
+    window.show()
+    window.db.upsert_material(
+        {
+            "id": "writing-guard-b",
+            "kind": "original",
+            "material_type": "writing",
+            "level": "CET6",
+            "title": "Guard Prompt B",
+            "prompt": "Write about focus.",
+            "minutes": 25,
+            "min_words": 120,
+            "outline": ["Intro", "Body"],
+            "rubric": ["任务完成", "组织连贯", "语言准确"],
+            "sample": "Sample B.",
+            "source": "Synthetic",
+            "license": "test",
+        }
+    )
+
+    from cet_sprint.content import material_from_db
+    from cet_sprint.session import PracticeSession
+
+    mat_a = material_from_db(window.db, "writing-failure-learning")
+    done_a = PracticeSession(window.db, mat_a, mode="assisted", resume=False)
+    done_a.set_text("Secret Prompt A completed text.")
+    done_a.submit_text({"任务完成": 4, "组织连贯": 4, "语言准确": 4})
+
+    draft_a = PracticeSession(window.db, mat_a, mode="strict", resume=False)
+    draft_a.set_text("Secret Prompt A draft text.")
+    draft_a.save()
+
+    wp = window.pages["practice"].panels["writing"]
+    attempts_before = window.db.conn.execute("SELECT COUNT(*) FROM attempts").fetchone()[0]
+
+    # 1) Cross-prompt completed ID via review=True (bypasses PracticeSession) must be rejected cleanly.
+    wp.open("writing-guard-b", attempt_id=done_a.attempt_id, review=True)
+    assert wp.stack.currentWidget() is wp.list_page
+    assert wp.session is None and wp.result is None
+    assert "不匹配" in wp.status.text()
+
+    # 2) Cross-prompt completed & unfinished IDs via review=False must be rejected without creating rows.
+    wp.open("writing-guard-b", attempt_id=done_a.attempt_id, review=False)
+    assert wp.stack.currentWidget() is wp.list_page
+    assert wp.session is None and wp.result is None
+    assert "不匹配" in wp.status.text()
+
+    wp.open("writing-guard-b", attempt_id=draft_a.attempt_id, review=False)
+    assert wp.stack.currentWidget() is wp.list_page
+    assert wp.session is None and wp.result is None
+
+    # 3) Nonexistent attempt_id in both review=True and review=False rejected without creating rows.
+    wp.open("writing-guard-b", attempt_id="missing-id-999", review=True)
+    assert wp.stack.currentWidget() is wp.list_page
+    assert "不存在" in wp.status.text()
+    wp.open("writing-guard-b", attempt_id="missing-id-999", review=False)
+    assert wp.stack.currentWidget() is wp.list_page
+    assert "不存在" in wp.status.text()
+
+    assert window.db.conn.execute("SELECT COUNT(*) FROM attempts").fetchone()[0] == attempts_before
+
+    # 4) Valid same-prompt review & same-prompt unfinished continue still open normally.
+    wp.open("writing-failure-learning", attempt_id=done_a.attempt_id, review=True)
+    assert wp.stack.currentWidget() is wp.session_page
+    assert wp.editor.toPlainText() == "Secret Prompt A completed text."
+    assert wp.mode_badge.text() == "已提交 · 自评 4.00/5"
+
+    wp.open("writing-failure-learning", attempt_id=draft_a.attempt_id, review=False)
+    assert wp.stack.currentWidget() is wp.session_page
+    assert wp.session is not None and wp.session.attempt_id == draft_a.attempt_id
+    assert wp.mode == "strict"
+    assert wp.editor.toPlainText() == "Secret Prompt A draft text."
+
+def test_listening_restart_unfinished_dual_sets_same_audio_cancel_rollback_and_reopen(
+    qtbot, tmp_path, monkeypatch
+):
+    import json
+    import sqlite3
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QMessageBox
+
+    audio_path = tmp_path / "shared-60s.wav"
+    _write_wav(audio_path, 60)
+
+    def make_set(mat_id: str, title: str) -> dict:
+        return {
+            "id": mat_id,
+            "material_type": "listening",
+            "level": "CET6",
+            "title": title,
+            "source": "Synthetic test",
+            "license": "test",
+            "revision": "1",
+            "audio_path": str(audio_path),
+            "duration_ms": 60000,
+            "questions": [
+                {"id": f"{mat_id}-q1", "ordinal": 0, "prompt": "Q1?", "choices": ["A1", "B1"], "correct": 0},
+                {"id": f"{mat_id}-q2", "ordinal": 1, "prompt": "Q2?", "choices": ["A2", "B2"], "correct": 1},
+            ],
+            "segments": [{"start_ms": 0, "end_ms": 10000, "text": "Synthetic line."}],
+        }
+
+    window = MainWindow(tmp_path / "data")
+    qtbot.addWidget(window)
+    window.show()
+    window.db.upsert_material(make_set("listen-a", "Shared Audio Set A"))
+    window.db.upsert_material(make_set("listen-b", "Shared Audio Set B"))
+
+    # Seed completed attempt + wrong answer on Set A.
+    from cet_sprint.session import PracticeSession
+    from cet_sprint.content import material_from_db
+
+    completed_sess = PracticeSession(window.db, material_from_db(window.db, "listen-a"), mode="assisted", resume=False)
+    completed_sess.select(0, 0)
+    completed_sess.select(1, 0)  # wrong
+    completed_sess.submit()
+    completed_id = completed_sess.attempt_id
+
+    # Seed unfinished draft on Set B (same audio source) at 31000 ms.
+    window.open_material("listening", "listen-b", mode="assisted")
+    qtbot.wait(80)
+    listening = window.pages["practice"].panels["listening"]
+    listening.blocks[0].group.button(1).click()
+    listening.session.set_position(31000)
+    listening.session.save()
+    set_b_attempt_id = listening.session.attempt_id
+    listening.reset_session()
+
+    # Open Set A in STRICT mode, answer Q1, save draft at 52000 ms, then reopen to simulate resume.
+    window.open_material("listening", "listen-a", mode="strict")
+    qtbot.wait(80)
+    listening.blocks[0].group.button(0).click()
+    listening.session.set_position(52000)
+    listening.session.save()
+    old_a_attempt_id = listening.session.attempt_id
+    listening.reset_session()
+
+    window.open_material("listening", "listen-a", mode="strict")
+    qtbot.wait(80)
+    assert listening.mode == "strict"
+    assert listening.restart_button.isVisible()
+    assert listening.session is not None and listening.session.attempt_id == old_a_attempt_id
+    assert listening.blocks[0].answer() == 0
+    assert listening._effective_position() == 52000
+
+    # 1) Cancel / Esc on confirmation dialog leaves everything unchanged.
+    def reject_with_escape(box_self):
+        assert box_self.escapeButton() is not None
+        assert box_self.defaultButton() is box_self.escapeButton()
+        box_self.reject()
+        return int(QMessageBox.StandardButton.Cancel)
+
+    monkeypatch.setattr(QMessageBox, "exec", reject_with_escape)
+    listening.restart_button.click()
+    assert listening.session.attempt_id == old_a_attempt_id
+    assert listening.blocks[0].answer() == 0
+    assert listening._effective_position() == 52000
+    assert listening.mode == "strict"
+    assert listening._save_timer.isActive()
+    assert json.loads(window.db.get_attempt(old_a_attempt_id)["draft_json"])["position_ms"] == 52000
+
+    # 2) DB failure during restart rolls back, shows clear error, and preserves UI & DB draft.
+    warnings = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda _p, title, text: warnings.append((title, text)))
+
+    def accept_restart(box_self):
+        for btn in box_self.buttons():
+            if btn.text() == "重做本题":
+                btn.click()
+                return 0
+        raise AssertionError("confirm button not found")
+
+    monkeypatch.setattr(QMessageBox, "exec", accept_restart)
+    window.db.conn.execute(
+        """CREATE TEMP TRIGGER fail_restart_insert
+           BEFORE INSERT ON attempts
+           BEGIN
+               SELECT RAISE(ABORT, 'readonly target');
+           END"""
+    )
+    listening.restart_button.click()
+    window.db.conn.execute("DROP TRIGGER temp.fail_restart_insert")
+    assert len(warnings) == 1
+    assert "保留" in warnings[0][1]
+    assert listening.session.attempt_id == old_a_attempt_id
+    assert listening.blocks[0].answer() == 0
+    assert listening._effective_position() == 52000
+    assert listening.mode == "strict"
+    assert json.loads(window.db.get_attempt(old_a_attempt_id)["draft_json"])["position_ms"] == 52000
+
+    # 3) Confirmed restart: empty answers, 0ms, no autoplay, strict mode preserved, late signal ignored.
+    listening.restart_button.click()
+    qtbot.wait(80)
+    new_a_attempt_id = listening.session.attempt_id
+    assert new_a_attempt_id != old_a_attempt_id
+    assert listening.mode == "strict"
+    assert listening.session.mode == "strict"
+    assert not listening.speed.isEnabled()
+    assert not listening.slider.isEnabled()
+    assert listening.convert.isVisible()
+    assert listening.session.answers == {}
+    assert all(block.answer() == -1 for block in listening.blocks)
+    assert listening.session.position_ms == 0
+    assert listening.slider.value() == 0
+    assert listening._last_position == 0
+    assert not listening.player.isPlaying()
+
+    # Late stale positionChanged(52000) while not playing must NOT pollute restarted 0ms draft.
+    listening._position_changed(52000)
+    assert listening.session.position_ms == 0
+    assert listening.slider.value() == 0
+    assert listening._last_position == 0
+
+    # Completed history on Set A and unfinished draft on Set B remain intact.
+    assert window.db.get_attempt(completed_id)["status"] == "completed"
+    assert len(window.db.attempt_answers(completed_id)) == 2
+    set_b_row = window.db.unfinished_attempt("listen-b")
+    assert set_b_row is not None and set_b_row["id"] == set_b_attempt_id
+    assert json.loads(set_b_row["draft_json"])["position_ms"] == 31000
+    assert json.loads(set_b_row["draft_json"])["answers"] == {"0": 1}
+
+    # 4) Close and reopen Set A: resumes fresh 0ms strict attempt, can answer & save cleanly.
+    listening._close()
+    window.open_material("listening", "listen-a", mode="strict")
+    qtbot.wait(80)
+    assert listening.session.attempt_id == new_a_attempt_id
+    assert listening.mode == "strict"
+    assert listening.session.answers == {}
+    assert listening.session.position_ms == 0
+    assert not listening.player.isPlaying()
+    listening.blocks[1].group.button(1).click()
+    listening._save()
+    saved_row = window.db.unfinished_attempt("listen-a")
+    assert saved_row is not None and saved_row["id"] == new_a_attempt_id
+    assert json.loads(saved_row["draft_json"])["answers"] == {"1": 1}
+    window.close()
+
+
+def test_listening_review_seek_bounds_actual_shorter_duration_zero_and_late_signal(qtbot, tmp_path):
+    from PySide6.QtCore import QUrl
+
+    wav_2s = tmp_path / "actual-2s.wav"
+    wav_10s = tmp_path / "other-10s.wav"
+    _write_wav(wav_2s, 2)
+    _write_wav(wav_10s, 10)
+
+    # Legacy/historical material with duration_ms=0 (and timestamps beyond actual 2s WAV).
+    mat_short = {
+        "id": "listen-legacy-short",
+        "material_type": "listening",
+        "level": "CET6",
+        "title": "Legacy Short 2s",
+        "source": "Synthetic",
+        "license": "test",
+        "revision": "1",
+        "audio_path": str(wav_2s),
+        "duration_ms": 0,
+        "segments": [
+            {"start_ms": 0, "end_ms": 1000, "text": "Valid opening line."},
+            {"start_ms": 5000, "end_ms": 7000, "text": "Out-of-range trailing line."},
+        ],
+        "questions": [
+            {
+                "id": "q1",
+                "ordinal": 0,
+                "prompt": "Q1?",
+                "choices": ["A", "B"],
+                "correct": 0,
+                "explanation": "Opening line confirms A.",
+                "evidence": [
+                    {"start_ms": 0, "end_ms": 1000, "quote": "Valid opening line."},
+                    {"start_ms": 99000, "end_ms": 101000, "quote": "Out of bounds."},
+                ],
+            }
+        ],
+    }
+    mat_other = {
+        "id": "listen-other-10s",
+        "material_type": "listening",
+        "level": "CET6",
+        "title": "Other 10s",
+        "source": "Synthetic",
+        "license": "test",
+        "revision": "1",
+        "audio_path": str(wav_10s),
+        "duration_ms": 10000,
+        "segments": [{"start_ms": 0, "end_ms": 3000, "text": "Ten second clip."}],
+        "questions": [
+            {"id": "q1", "ordinal": 0, "prompt": "Q?", "choices": ["X", "Y"], "correct": 0}
+        ],
+    }
+
+    window = MainWindow(tmp_path / "data")
+    qtbot.addWidget(window)
+    window.show()
+    window.db.upsert_material(mat_short)
+    window.db.upsert_material(mat_other)
+
+    window.open_material("listening", "listen-legacy-short", mode="assisted")
+    listening = window.pages["practice"].panels["listening"]
+    qtbot.waitUntil(lambda: listening.player is not None and listening.player.duration() > 0, timeout=4000)
+
+    # Full practice, answering and scoring remain unblocked despite out-of-range stored timestamps.
+    listening.blocks[0].group.button(0).click()
+    listening._submit()
+    qtbot.wait(50)
+    html_text = listening.review.toHtml()
+    assert "Valid opening line." in html_text
+    assert "Out-of-range trailing line." in html_text
+    assert "seek:0" in html_text
+    assert "seek:99000" not in html_text
+    assert "seek:5000" not in html_text
+
+    # Explicitly invoking out-of-range seek anchor must NOT silently jump to tail or start playing.
+    listening.player.stop()
+    listening.player.setPosition(0)
+    listening._anchor(QUrl("seek:99000"))
+    assert not listening.player.isPlaying()
+    assert listening.player.position() == 0
+    assert "超出音频时长" in listening.status.text()
+
+    # Exact counterexample: source ALREADY matches _expected_source, player.duration() == 0,
+    # and a queued stale _duration_changed(10000) from a previous source arrives.
+    # Must NOT trust the signal arg, must NOT render seek:5000, and review + click stay consistent.
+    orig_dur = listening.player.duration
+    listening.player.duration = lambda: 0
+    assert listening.player.source() == listening._expected_source
+    listening._duration_changed(10000)
+    assert listening._known_media_duration() == 0
+    assert listening.slider.maximum() == 0
+    stale_html = listening.review.toHtml()
+    assert "Valid opening line." in stale_html
+    assert "seek:5000" not in stale_html
+    assert "seek:" not in stale_html
+    listening._anchor(QUrl("seek:5000"))
+    assert "时长未知" in listening.status.text()
+    assert not listening.player.isPlaying()
+
+    # Once real player.duration() becomes positive again, review re-enables only in-range seek links.
+    listening.player.duration = orig_dur
+    listening._duration_changed(listening.player.duration())
+    assert listening._known_media_duration() > 0
+    restored_html = listening.review.toHtml()
+    assert "seek:0" in restored_html
+    assert "seek:5000" not in restored_html
+    assert "seek:99000" not in restored_html
+
+    # Switching to another source and answering/playing works without regression.
+    window.open_material("listening", "listen-other-10s", mode="assisted")
+    qtbot.waitUntil(lambda: listening.player.duration() >= 9000, timeout=4000)
+    assert listening._known_media_duration() >= 9000
+    listening.blocks[0].group.button(0).click()
+    listening._save()
+    assert window.db.unfinished_attempt("listen-other-10s") is not None
+    window.close()
+
+
+def test_combined_writing_listening_restart_and_bounds_on_shared_db(qtbot, tmp_path, monkeypatch):
+    """Combined regression: writing V3 + listening restart + listening bounds on one shared DB."""
+    from PySide6.QtCore import QUrl
+    from PySide6.QtWidgets import QMessageBox
+
+    wav_2s = tmp_path / "combined-2s.wav"
+    _write_wav(wav_2s, 2)
+
+    window = MainWindow(tmp_path / "combined-data")
+    qtbot.addWidget(window)
+    window.show()
+
+    # Register a legacy duration_ms=0 listening pack with 2s WAV and an out-of-range evidence timestamp.
+    window.db.upsert_material(
+        {
+            "id": "comb-listen-2s",
+            "kind": "original",
+            "material_type": "listening",
+            "level": "CET6",
+            "title": "Combined 2s Listening",
+            "source": "Synthetic",
+            "license": "test",
+            "revision": "1",
+            "audio_path": str(wav_2s),
+            "duration_ms": 0,
+            "segments": [
+                {"start_ms": 0, "end_ms": 1000, "text": "Opening segment."},
+                {"start_ms": 5000, "end_ms": 7000, "text": "Beyond 2s segment."},
+            ],
+            "questions": [
+                {
+                    "id": "q1",
+                    "ordinal": 0,
+                    "prompt": "Q1?",
+                    "choices": ["A", "B"],
+                    "correct": 0,
+                    "evidence": [
+                        {"start_ms": 0, "end_ms": 1000, "quote": "Opening segment."},
+                        {"start_ms": 99000, "end_ms": 101000, "quote": "Out of range."},
+                    ],
+                }
+            ],
+        }
+    )
+
+    # 1) Save a strict writing draft on the shared DB.
+    window.open_material("writing", "writing-failure-learning", mode="strict")
+    qtbot.wait(40)
+    wp = window.pages["practice"].panels["writing"]
+    wp.editor.setPlainText("Combined strict writing draft.")
+    wp._save()
+    writing_aid = wp.session.attempt_id
+
+    # 2) Open strict listening on the 2s WAV, answer, then atomically restart unfinished listening.
+    window.open_material("listening", "comb-listen-2s", mode="strict")
+    listening = window.pages["practice"].panels["listening"]
+    qtbot.waitUntil(lambda: listening.player is not None and listening.player.duration() > 0, timeout=4000)
+    listening.blocks[0].group.button(1).click()
+    old_listen_aid = listening.session.attempt_id
+
+    def accept_restart(box_self):
+        for btn in box_self.buttons():
+            if btn.text() == "重做本题":
+                btn.click()
+                return 0
+        raise AssertionError("confirm button not found")
+
+    monkeypatch.setattr(QMessageBox, "exec", accept_restart)
+    listening.restart_button.click()
+    qtbot.wait(60)
+    assert listening.session.attempt_id != old_listen_aid
+    assert listening.mode == "strict"
+    assert listening.session.answers == {}
+    assert listening.session.position_ms == 0
+    assert not listening.player.isPlaying()
+
+    # 3) Submit restarted listening -> review hides seek:99000 / seek:5000 while keeping seek:0.
+    listening.blocks[0].group.button(0).click()
+    listening._submit()
+    qtbot.wait(40)
+    html_text = listening.review.toHtml()
+    assert "seek:0" in html_text
+    assert "seek:99000" not in html_text
+    assert "seek:5000" not in html_text
+    listening._anchor(QUrl("seek:99000"))
+    assert "超出音频时长" in listening.status.text()
+
+    # 4) Writing strict draft remained untouched; cross-material attempt_id from listening is rejected by writing.
+    wp.open("writing-failure-learning", attempt_id=listening.session.attempt_id, review=True)
+    assert wp.stack.currentWidget() is wp.list_page
+    assert "不匹配" in wp.status.text()
+
+    wp.open("writing-failure-learning", attempt_id=writing_aid, mode="strict")
+    qtbot.wait(40)
+    assert wp.mode == "strict"
+    assert wp.editor.toPlainText() == "Combined strict writing draft."
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **kw: QMessageBox.StandardButton.Yes)
+    wp._submit()
+    assert window.db.get_attempt(writing_aid)["score"] is None
+    assert wp.mode_badge.text() == "已提交 · 未自评"
+    window.close()
+
+
+def test_vocabulary_fsrs_recall_shortcuts_duplicate_guard_cet_isolation_and_fallback_notice(qtbot, tmp_path):
+    window = MainWindow(tmp_path / "vocab-fsrs-data")
+    qtbot.addWidget(window)
+    window.show()
+    window.open_practice("vocabulary")
+    vocab = window.pages["practice"].panels["vocabulary"]
+
+    # Recall-first: rating buttons disabled before reveal, calling save() before reveal is ignored.
+    before_reviews = window.db.log_count()
+    assert not vocab.buttons["good"].isEnabled()
+    vocab.save("good")
+    assert window.db.log_count() == before_reviews
+
+    # Reveal and trigger duplicate rapid keypress/save on same card -> only 1 review written.
+    vocab.show_answer()
+    assert vocab.buttons["good"].isEnabled()
+    vocab.save("good")
+    vocab.save("good")
+    assert window.db.log_count() == before_reviews + 1
+
+    # Invalid legacy review triggers non-silent fallback feedback on UI.
+    next_card = vocab.state["card"]
+    assert next_card is not None
+    window.db.conn.execute(
+        "INSERT INTO reviews(card_id,reviewed,rating,due,mode,elapsed_ms) VALUES(?,1700000000,'bad_old',1700001000,'vocab',0)",
+        (next_card["id"],),
+    )
+    window.db.conn.commit()
+    vocab.show_answer()
+    vocab.save("good")
+    assert vocab.feedback.isVisible()
+    assert "旧复习记录不完整或无效" in vocab.feedback.text()
+
+    # Early mistake review preserves future long-term due and displays notice.
+    long_card_id = next_card["id"]
+    future_due = int(window.db.card(long_card_id)["due"]) + 86400 * 10
+    window.db.conn.execute("UPDATE cards SET due=?, active_miss=1 WHERE id=?", (future_due, long_card_id))
+    window.db.conn.commit()
+    vocab.misses.setChecked(True)
+    qtbot.wait(30)
+    assert vocab.state["card"] is not None and vocab.state["card"]["id"] == long_card_id
+    before_early_reviews = window.db.vocabulary_stats("CET6")["reviews"]
+    vocab.show_answer()
+    vocab.save("again")
+    assert window.db.card(long_card_id)["due"] == future_due
+    assert "未改动该词原有长期到期时间" in vocab.feedback.text()
+    assert window.db.vocabulary_stats("CET6")["reviews"] == before_early_reviews + 1
+    latest_row = window.db.conn.execute(
+        "SELECT mode FROM reviews WHERE card_id=? ORDER BY id DESC LIMIT 1", (long_card_id,)
+    ).fetchone()
+    assert latest_row["mode"] == "vocab_early"
+    from PySide6.QtWidgets import QLabel
+    window.pages["review"].refresh()
+    assert f"已复习 {before_early_reviews + 1} 次" in " ".join(
+        w.text() for w in window.pages["review"].vocab_tab.findChildren(QLabel)
+    )
+
+    # CET4 / CET6 isolation: switching level loads CET4 deck without touching CET6 cards.
+    vocab.misses.setChecked(False)
+    window.level = "CET4"
+    vocab.refresh()
+    qtbot.wait(30)
+    assert "CET4" in vocab.progress.text()
     window.close()

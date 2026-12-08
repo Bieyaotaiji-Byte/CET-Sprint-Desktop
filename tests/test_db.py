@@ -13,6 +13,9 @@ HEADER = "level\tword\tipa\tgloss_line\tsource\n"
 
 
 def test_ingest_and_rate_cards(db):
+    from datetime import datetime, timezone
+    import fsrs
+
     added, updated, duplicate, bad = db.ingest_cards(
         HEADER + "CET6\tmeticulous\t/mə'tɪkjələs/\t细致的\t自编\n"
         "CET6\tmeticulous\t/mə'tɪkjələs/\t细致的\t自编\n"
@@ -20,11 +23,14 @@ def test_ingest_and_rate_cards(db):
     )
     assert (added, updated, duplicate, bad) == (1, 0, 1, 1)
     card = db.cards("CET6", now=0)[0]
-    due = db.rate_card(card["id"], "good", now=1000)
-    assert due == 1000 + 86400 * 3
+    sched = fsrs.Scheduler(enable_fuzzing=False)
+    ref_card, _ = sched.review_card(fsrs.Card(card_id=card["id"]), fsrs.Rating.Good, datetime.fromtimestamp(1000, tz=timezone.utc))
+    due = db.rate_card(card["id"], "good", now=1000, enable_fuzzing=False)
+    assert due == int(ref_card.due.timestamp())
     assert db.vocabulary_stats("CET6")["reviews"] == 1
-    miss_due = db.rate_card(card["id"], "again", now=2000)
-    assert miss_due == 2600
+    ref_miss, _ = sched.review_card(ref_card, fsrs.Rating.Again, datetime.fromtimestamp(2000, tz=timezone.utc))
+    miss_due = db.rate_card(card["id"], "again", now=2000, enable_fuzzing=False)
+    assert miss_due == int(ref_miss.due.timestamp())
     assert db.cards("CET6", now=2001, mistakes=True)[0]["id"] == card["id"]
 
 
@@ -312,3 +318,313 @@ def test_save_active_data_root_atomic_preserves_old_marker_on_failure(tmp_path, 
         pass
     assert read_active_data_root(canonical) == "canonical"
     assert [p.name for p in canonical.iterdir()] == [ACTIVE_ROOT_FILE]
+
+
+def test_fsrs_four_ratings_match_official_scheduler_and_histories_diverge(db):
+    from datetime import datetime, timezone
+    import fsrs
+
+    db.ingest_cards(
+        HEADER
+        + "CET6\talpha\t\t释义A\t自编\n"
+        + "CET6\tbeta\t\t释义B\t自编\n"
+        + "CET6\tgamma\t\t释义C\t自编\n"
+        + "CET6\tdelta\t\t释义D\t自编\n"
+        + "CET4\tepsilon\t\t四级词\t自编\n"
+    )
+    cet6_cards = db.cards("CET6", now=0)
+    cet4_cards = db.cards("CET4", now=0)
+    assert len(cet6_cards) == 4 and len(cet4_cards) == 1
+
+    sched = fsrs.Scheduler(enable_fuzzing=False)
+    t0 = 1_700_000_000
+    rating_pairs = [
+        ("again", fsrs.Rating.Again),
+        ("hard", fsrs.Rating.Hard),
+        ("good", fsrs.Rating.Good),
+        ("easy", fsrs.Rating.Easy),
+    ]
+    for row, (name, enum_val) in zip(cet6_cards, rating_pairs):
+        due = db.rate_card(row["id"], name, now=t0, enable_fuzzing=False)
+        expected_card, _ = sched.review_card(
+            fsrs.Card(card_id=row["id"]), enum_val, datetime.fromtimestamp(t0, tz=timezone.utc)
+        )
+        assert due == int(expected_card.due.timestamp())
+        saved = db.card(row["id"])
+        assert json.loads(saved["fsrs_state_json"]) == expected_card.to_dict()
+        assert saved["fsrs_replay_status"] == "fresh"
+
+    # Due boundary equality: due == now IS due, due > now is NOT due.
+    easy_row = db.card(cet6_cards[3]["id"])
+    easy_due = easy_row["due"]
+    assert all(r["id"] != easy_row["id"] for r in db.cards("CET6", now=easy_due - 1))
+    assert any(r["id"] == easy_row["id"] for r in db.cards("CET6", now=easy_due))
+
+    # Two cards with different histories must produce distinct schedules.
+    t1 = t0 + 86400
+    t2 = t1 + 86400
+    good_due = db.rate_card(cet6_cards[2]["id"], "good", now=t1, enable_fuzzing=False)
+    good_due_2 = db.rate_card(cet6_cards[2]["id"], "good", now=t2, enable_fuzzing=False)
+    again_due = db.rate_card(cet6_cards[0]["id"], "hard", now=t1, enable_fuzzing=False)
+    again_due_2 = db.rate_card(cet6_cards[0]["id"], "good", now=t2, enable_fuzzing=False)
+    assert good_due_2 != again_due_2
+    assert good_due_2 > again_due_2
+    # CET4 card remained completely isolated and untouched.
+    assert db.card(cet4_cards[0]["id"])["due"] == 0
+    assert db.card(cet4_cards[0]["id"])["fsrs_state_json"] == ""
+
+
+def test_fsrs_legacy_upgrade_lazy_replay_invalid_fallback_rollback_and_backup(tmp_path):
+    from datetime import datetime, timezone
+    import fsrs
+    import pytest
+
+    path = tmp_path / "study.sqlite3"
+    conn = sqlite3.connect(path)
+    conn.execute(
+        """CREATE TABLE cards(id INTEGER PRIMARY KEY, level TEXT NOT NULL, word TEXT NOT NULL,
+        norm TEXT NOT NULL, ipa TEXT NOT NULL DEFAULT '', gloss TEXT NOT NULL DEFAULT '',
+        source TEXT NOT NULL DEFAULT '', page INTEGER, due INTEGER NOT NULL DEFAULT 0,
+        lapses INTEGER NOT NULL DEFAULT 0, active_miss INTEGER NOT NULL DEFAULT 0,
+        UNIQUE(level,norm))"""
+    )
+    conn.execute(
+        """CREATE TABLE reviews(id INTEGER PRIMARY KEY, card_id INTEGER NOT NULL REFERENCES cards(id),
+        reviewed INTEGER NOT NULL, rating TEXT NOT NULL, due INTEGER NOT NULL)"""
+    )
+    conn.execute("INSERT INTO cards(id,level,word,norm,gloss,due) VALUES(1,'CET6','replayed','replayed','可回放',1700050000)")
+    conn.execute("INSERT INTO cards(id,level,word,norm,gloss,due) VALUES(2,'CET6','corrupt','corrupt','无效历史',1700060000)")
+    conn.execute("INSERT INTO cards(id,level,word,norm,gloss,due) VALUES(3,'CET6','untouched','untouched','未评分',1700070000)")
+    # Insert out-of-id-order timestamps for card 1 to verify (reviewed, id) UTC replay order.
+    conn.execute("INSERT INTO reviews(id,card_id,reviewed,rating,due) VALUES(10,1,1700010000,'good',1700269200)")
+    conn.execute("INSERT INTO reviews(id,card_id,reviewed,rating,due) VALUES(11,1,1700000000,'hard',1700086400)")
+    # Insert invalid historical rating for card 2.
+    conn.execute("INSERT INTO reviews(id,card_id,reviewed,rating,due) VALUES(20,2,1700005000,'legacy_bad',1700090000)")
+    conn.commit()
+    conn.close()
+
+    # 1) Opening upgraded DB must NOT alter any old due or reviews.
+    db = Database(path)
+    assert db.card(1)["due"] == 1700050000
+    assert db.card(2)["due"] == 1700060000
+    assert db.card(3)["due"] == 1700070000
+    assert db.card(1)["fsrs_state_json"] == ""
+
+    # 2) First new rating on card 1 replays (1700000000,'hard') then (1700010000,'good') in UTC order.
+    t_now = 1700200000
+    sched = fsrs.Scheduler(enable_fuzzing=False)
+    ref = fsrs.Card(card_id=1)
+    ref, _ = sched.review_card(ref, fsrs.Rating.Hard, datetime.fromtimestamp(1700000000, tz=timezone.utc))
+    ref, _ = sched.review_card(ref, fsrs.Rating.Good, datetime.fromtimestamp(1700010000, tz=timezone.utc))
+    ref, _ = sched.review_card(ref, fsrs.Rating.Good, datetime.fromtimestamp(t_now, tz=timezone.utc))
+
+    due1 = db.rate_card(1, "good", now=t_now, enable_fuzzing=False)
+    assert due1 == int(ref.due.timestamp())
+    assert db.last_fsrs_replay_status == "replayed"
+    assert db.card(1)["fsrs_replay_status"] == "replayed"
+    assert json.loads(db.card(1)["fsrs_state_json"]) == ref.to_dict()
+    # Cards 2 & 3 still untouched.
+    assert db.card(2)["due"] == 1700060000
+    assert db.card(3)["due"] == 1700070000
+
+    # 3) Card 2 with invalid old rating falls back transparently, preserves old reviews untouched, does not fabricate ratings.
+    ref_fresh, _ = sched.review_card(fsrs.Card(card_id=2), fsrs.Rating.Good, datetime.fromtimestamp(t_now, tz=timezone.utc))
+    due2 = db.rate_card(2, "good", now=t_now, enable_fuzzing=False)
+    assert due2 == int(ref_fresh.due.timestamp())
+    assert db.last_fsrs_replay_status == "fallback_invalid_history"
+    assert db.card(2)["fsrs_replay_status"] == "fallback_invalid_history"
+    c2_reviews = db.conn.execute("SELECT id, rating FROM reviews WHERE card_id=2 ORDER BY id").fetchall()
+    assert c2_reviews[0]["id"] == 20 and [r["rating"] for r in c2_reviews] == ["legacy_bad", "good"]
+
+    # 4) Early free practice with preserve_future_due=True preserves existing long-term due & FSRS state.
+    long_due = db.card(1)["due"]
+    long_state = db.card(1)["fsrs_state_json"]
+    assert long_due > t_now + 10
+    kept_due = db.rate_card(1, "again", now=t_now + 10, preserve_future_due=True)
+    assert kept_due == long_due
+    assert db.last_rate_preserved_due is True
+    assert db.card(1)["due"] == long_due
+    assert db.card(1)["fsrs_state_json"] == long_state
+    assert db.card(1)["active_miss"] == 1
+
+    # 5) Atomic rollback on SQLite error leaves card 3 and reviews completely unchanged.
+    db.conn.execute(
+        """CREATE TEMP TRIGGER fail_review_insert
+           BEFORE INSERT ON reviews
+           BEGIN
+               SELECT RAISE(ABORT, 'disk full');
+           END"""
+    )
+    with pytest.raises(sqlite3.IntegrityError, match="disk full"):
+        db.rate_card(3, "good", now=t_now)
+    db.conn.execute("DROP TRIGGER temp.fail_review_insert")
+    assert db.card(3)["due"] == 1700070000
+    assert db.card(3)["fsrs_state_json"] == ""
+    assert db.conn.execute("SELECT COUNT(*) FROM reviews WHERE card_id=3").fetchone()[0] == 0
+
+    # 6) Reopen + backup/restore roundtrip preserves exact FSRS state and replay status.
+    backup_zip = tmp_path / "fsrs_backup.zip"
+    db.backup(backup_zip)
+    db.close()
+
+    with Database(path) as reopened:
+        assert reopened.card(1)["fsrs_state_json"] == long_state
+        assert reopened.card(2)["fsrs_replay_status"] == "fallback_invalid_history"
+
+    restored_path = Database.restore_backup(backup_zip, tmp_path / "restored")
+    with Database(restored_path) as restored:
+        assert restored.card(1)["fsrs_state_json"] == long_state
+        assert restored.card(1)["due"] == long_due
+        assert restored.card(2)["fsrs_replay_status"] == "fallback_invalid_history"
+        assert restored.card(3)["due"] == 1700070000
+
+
+def test_fsrs_early_practice_marker_paired_replay_states_reopen_and_rollback(tmp_path):
+    from datetime import datetime, timezone
+    import fsrs
+    import pytest
+    from cet_sprint.db import EARLY_PRACTICE_MODE
+
+    path = tmp_path / "paired_legacy.sqlite3"
+    conn = sqlite3.connect(path)
+    conn.execute(
+        """CREATE TABLE cards(id INTEGER PRIMARY KEY, level TEXT NOT NULL, word TEXT NOT NULL,
+        norm TEXT NOT NULL, ipa TEXT NOT NULL DEFAULT '', gloss TEXT NOT NULL DEFAULT '',
+        source TEXT NOT NULL DEFAULT '', page INTEGER, due INTEGER NOT NULL DEFAULT 0,
+        lapses INTEGER NOT NULL DEFAULT 0, active_miss INTEGER NOT NULL DEFAULT 0,
+        UNIQUE(level,norm))"""
+    )
+    conn.execute(
+        """CREATE TABLE reviews(id INTEGER PRIMARY KEY, card_id INTEGER NOT NULL REFERENCES cards(id),
+        reviewed INTEGER NOT NULL, rating TEXT NOT NULL, due INTEGER NOT NULL,
+        mode TEXT NOT NULL DEFAULT 'vocab', elapsed_ms INTEGER NOT NULL DEFAULT 0)"""
+    )
+    # Two identical synthetic legacy cards (empty fsrs_state_json):
+    # 101 = control, 102 = experimental (early mistake review before first formal rating).
+    conn.execute(
+        "INSERT INTO cards(id,level,word,norm,gloss,due,active_miss) VALUES(101,'CET6','ctrl','ctrl','控制组',1700100000,1)"
+    )
+    conn.execute(
+        "INSERT INTO cards(id,level,word,norm,gloss,due,active_miss) VALUES(102,'CET6','exp','exp','实验组',1700100000,1)"
+    )
+    conn.execute(
+        "INSERT INTO reviews(id,card_id,reviewed,rating,due,mode,elapsed_ms) VALUES(1,101,1700000000,'easy',1700100000,'vocab',0)"
+    )
+    conn.execute(
+        "INSERT INTO reviews(id,card_id,reviewed,rating,due,mode,elapsed_ms) VALUES(2,102,1700000000,'easy',1700100000,'vocab',0)"
+    )
+    conn.commit()
+    conn.close()
+
+    db = Database(path)
+    assert db.card(101)["fsrs_state_json"] == ""
+    assert db.card(102)["fsrs_state_json"] == ""
+    assert db.log_count() == 2
+
+    # Experimental card does early mistake-review 'again' at 1700080000 while due=1700100000.
+    kept_due = db.rate_card(102, "again", now=1700080000, preserve_future_due=True)
+    assert kept_due == 1700100000
+    assert db.last_rate_preserved_due is True
+    assert db.card(102)["due"] == 1700100000
+    assert db.card(102)["fsrs_state_json"] == ""
+    assert db.card(102)["active_miss"] == 1
+    assert db.card(102)["lapses"] == 1
+
+    # Early practice is tagged independently, old row mode is untouched, and practice/mistakes/log still show it.
+    exp_rows = db.conn.execute(
+        "SELECT id, reviewed, rating, mode FROM reviews WHERE card_id=102 ORDER BY id"
+    ).fetchall()
+    assert [(r["id"], r["reviewed"], r["rating"], r["mode"]) for r in exp_rows] == [
+        (2, 1700000000, "easy", "vocab"),
+        (3, 1700080000, "again", EARLY_PRACTICE_MODE),
+    ]
+    assert db.log_count() == 3
+    assert db.vocabulary_stats("CET6")["reviews"] == 3
+    assert any(r["id"] == 102 for r in db.cards("CET6", mistakes=True))
+
+    # Reopen DB to ensure persistence across restart before formal due rating.
+    db.close()
+    db = Database(path)
+
+    # Both control and experimental receive formal 'good' at due=1700100000 -> identical due and FSRS state.
+    ctrl_due = db.rate_card(101, "good", now=1700100000, enable_fuzzing=False)
+    exp_due = db.rate_card(102, "good", now=1700100000, enable_fuzzing=False)
+    assert ctrl_due == 1701223200
+    assert exp_due == ctrl_due
+    ctrl_state = json.loads(db.card(101)["fsrs_state_json"])
+    exp_state = json.loads(db.card(102)["fsrs_state_json"])
+    ctrl_state.pop("card_id")
+    exp_state.pop("card_id")
+    assert exp_state == ctrl_state
+    assert db.card(101)["fsrs_replay_status"] == "replayed"
+    assert db.card(102)["fsrs_replay_status"] == "replayed"
+    # Historical mode untouched; early row preserved; formal row logged as 'vocab'.
+    exp_modes = [
+        r["mode"]
+        for r in db.conn.execute("SELECT mode FROM reviews WHERE card_id=102 ORDER BY id").fetchall()
+    ]
+    assert exp_modes == ["vocab", EARLY_PRACTICE_MODE, "vocab"]
+
+    # Existing Learning / Review / Relearning cards must not regress after early practice.
+    db.ingest_cards(
+        "level,word,gloss\n"
+        "CET6,statelearnctrl,L控制\n"
+        "CET6,statelearnexp,L实验\n"
+        "CET6,staterevctrl,R控制\n"
+        "CET6,staterevexp,R实验\n"
+        "CET6,staterelearnctrl,RL控制\n"
+        "CET6,staterelearnexp,RL实验\n"
+    )
+    by_word = {r["word"]: r["id"] for r in db.cards("CET6", now=10**12)}
+    t0 = 1700500000
+    # Learning (again -> State.Learning)
+    l_due = db.rate_card(by_word["statelearnctrl"], "again", now=t0, enable_fuzzing=False)
+    assert db.rate_card(by_word["statelearnexp"], "again", now=t0, enable_fuzzing=False) == l_due
+    assert fsrs.Card.from_dict(json.loads(db.card(by_word["statelearnexp"])["fsrs_state_json"])).state == fsrs.State.Learning
+    # Review (easy -> State.Review)
+    r_due = db.rate_card(by_word["staterevctrl"], "easy", now=t0, enable_fuzzing=False)
+    assert db.rate_card(by_word["staterevexp"], "easy", now=t0, enable_fuzzing=False) == r_due
+    assert fsrs.Card.from_dict(json.loads(db.card(by_word["staterevexp"])["fsrs_state_json"])).state == fsrs.State.Review
+    # Relearning (easy -> Review, then again at due -> State.Relearning)
+    rl_r_due = db.rate_card(by_word["staterelearnctrl"], "easy", now=t0, enable_fuzzing=False)
+    assert db.rate_card(by_word["staterelearnexp"], "easy", now=t0, enable_fuzzing=False) == rl_r_due
+    rl_due = db.rate_card(by_word["staterelearnctrl"], "again", now=rl_r_due, enable_fuzzing=False)
+    assert db.rate_card(by_word["staterelearnexp"], "again", now=rl_r_due, enable_fuzzing=False) == rl_due
+    assert fsrs.Card.from_dict(json.loads(db.card(by_word["staterelearnexp"])["fsrs_state_json"])).state == fsrs.State.Relearning
+
+    for ctrl_w, exp_w, base_due in [
+        ("statelearnctrl", "statelearnexp", l_due),
+        ("staterevctrl", "staterevexp", r_due),
+        ("staterelearnctrl", "staterelearnexp", rl_due),
+    ]:
+        early_ts = base_due - 10
+        before_state = db.card(by_word[exp_w])["fsrs_state_json"]
+        assert db.rate_card(by_word[exp_w], "again", now=early_ts, preserve_future_due=True) == base_due
+        assert db.card(by_word[exp_w])["fsrs_state_json"] == before_state
+        next_ctrl = db.rate_card(by_word[ctrl_w], "good", now=base_due, enable_fuzzing=False)
+        next_exp = db.rate_card(by_word[exp_w], "good", now=base_due, enable_fuzzing=False)
+        assert next_exp == next_ctrl
+
+    # Atomic rollback for early practice inside an outer transaction (SAVEPOINT):
+    # failing reviews insert rolls back cards update while preserving outer writes.
+    target_id = by_word["staterevexp"]
+    before_card = dict(db.card(target_id))
+    before_count = db.conn.execute("SELECT COUNT(*) FROM reviews WHERE card_id=?", (target_id,)).fetchone()[0]
+    db.conn.execute(
+        """CREATE TEMP TRIGGER fail_early_review_insert
+           BEFORE INSERT ON reviews
+           BEGIN
+               SELECT RAISE(ABORT, 'early write failure');
+           END"""
+    )
+    db.conn.execute("BEGIN")
+    db.conn.execute("INSERT OR REPLACE INTO meta(key,value) VALUES('outer_keep','yes')")
+    with pytest.raises(sqlite3.IntegrityError, match="early write failure"):
+        db.rate_card(target_id, "again", now=before_card["due"] - 30, preserve_future_due=True)
+    db.conn.execute("COMMIT")
+    db.conn.execute("DROP TRIGGER temp.fail_early_review_insert")
+    assert db.conn.execute("SELECT value FROM meta WHERE key='outer_keep'").fetchone()["value"] == "yes"
+    after_card = dict(db.card(target_id))
+    assert after_card == before_card
+    assert db.conn.execute("SELECT COUNT(*) FROM reviews WHERE card_id=?", (target_id,)).fetchone()[0] == before_count
+    db.close()

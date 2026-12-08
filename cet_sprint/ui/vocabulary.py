@@ -23,7 +23,7 @@ class VocabularyPanel(QWidget):
     def __init__(self, main):
         super().__init__()
         self.main = main
-        self.state = {"card": None, "shown": False, "last": None}
+        self.state = {"card": None, "shown": False, "last": None, "submitting": False}
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(12)
@@ -77,7 +77,7 @@ class VocabularyPanel(QWidget):
             self.buttons[key] = btn
             feet.addWidget(btn)
         layout.addLayout(feet)
-        note = label("固定间隔试用：10 分钟 / 1 天 / 3 天 / 7 天。当前未使用 FSRS。", "muted")
+        note = label("离线间隔调度：Py-FSRS 6.3.4（默认参数，本地保存状态，不保证提分）。", "muted")
         layout.addWidget(note)
         for index, (key, _) in enumerate(RATINGS.items(), 1):
             QShortcut(QKeySequence(str(index)), self, activated=lambda r=key: self.save(r))
@@ -133,11 +133,32 @@ class VocabularyPanel(QWidget):
             btn.setEnabled(True)
 
     def save(self, rating: str) -> None:
-        if not self.state["shown"] or self.state["card"] is None:
+        if not self.state["shown"] or self.state["card"] is None or self.state.get("submitting"):
             return
+        self.state["submitting"] = True
+        self.state["shown"] = False
+        for btn in self.buttons.values():
+            btn.setEnabled(False)
         card_id = self.state["card"]["id"]
-        self.state["last"] = card_id
-        self.main.db.rate_card(card_id, rating, int(time.time()), mode="vocab")
+        early_free = self.misses.isChecked()
+        try:
+            self.main.db.rate_card(
+                card_id,
+                rating,
+                int(time.time()),
+                mode="vocab",
+                preserve_future_due=early_free,
+            )
+            self.state["last"] = card_id
+            status = getattr(self.main.db, "last_fsrs_replay_status", "")
+            if getattr(self.main.db, "last_rate_preserved_due", False):
+                self.set_feedback("提前错词复盘已记录，未改动该词原有长期到期时间。")
+            elif status in {"fallback_invalid_history", "fallback_corrupt_state"}:
+                self.set_feedback("检测到该词旧复习记录不完整或无效，已保留原记录并从新 FSRS 状态开始调度。")
+            else:
+                self.set_feedback("")
+        finally:
+            self.state["submitting"] = False
         self.refresh()
 
     def set_feedback(self, text: str) -> None:
