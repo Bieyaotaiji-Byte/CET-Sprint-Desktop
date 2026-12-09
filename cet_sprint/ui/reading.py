@@ -174,6 +174,10 @@ class ReadingPanel(QWidget):
         self._save_timer.setInterval(4000)
         self._save_timer.timeout.connect(self._save_progress)
         self._save_timer.start()
+        self._pending_scroll_value = 0
+        self._scroll_restore_timer = QTimer(self)
+        self._scroll_restore_timer.setSingleShot(True)
+        self._scroll_restore_timer.timeout.connect(self._apply_pending_scroll)
 
     def _build_nav(self) -> QWidget:
         nav = QWidget()
@@ -224,6 +228,7 @@ class ReadingPanel(QWidget):
 
     def reset_session(self) -> None:
         self._save_timer.stop()
+        self._scroll_restore_timer.stop()
         self.session = None
         self.material = None
         self.result = None
@@ -266,8 +271,12 @@ class ReadingPanel(QWidget):
         self.single_toggle.blockSignals(False)
         self._apply_single(single)
         self._sync_narrow(force=True)
-        QTimer.singleShot(40, lambda: self.passage.verticalScrollBar().setValue(progress.get("scroll_value", 0)))
+        self._pending_scroll_value = progress.get("scroll_value", 0)
+        self._scroll_restore_timer.start(40)
         self.current_index = progress.get("last_question", 0) if self.session is None and not self.review_mode else self.current_index
+
+    def _apply_pending_scroll(self) -> None:
+        self.passage.verticalScrollBar().setValue(self._pending_scroll_value)
 
     def _toggle_single(self, checked: bool) -> None:
         if self._narrow:

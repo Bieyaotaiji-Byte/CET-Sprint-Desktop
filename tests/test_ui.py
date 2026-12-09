@@ -1453,3 +1453,74 @@ def test_review_page_wrong_answer_reopens_matching_material_and_attempt(qtbot, t
     if kind == "listening":
         assert panel.player.source().isEmpty()
         qtbot.wait(50)
+
+
+def test_listening_switch_material_clears_stale_now_label(qtbot, tmp_path):
+    window = MainWindow(tmp_path)
+    qtbot.addWidget(window)
+    window.show()
+    panel = window.pages["practice"].panels["listening"]
+    stale = "trees lower street temperatures"
+
+    window.open_material("listening", "listening-urban-trees", mode="assisted")
+    qtbot.waitUntil(panel._can_seek_media, timeout=5000)
+    panel._seek(15000)
+    qtbot.waitUntil(lambda: stale in panel.now_label.text(), timeout=2000)
+
+    window.open_material("listening", "listening-part-time-job", mode="assisted")
+    assert stale not in panel.now_label.text()
+    qtbot.wait(100)
+    assert stale not in panel.now_label.text()
+    assert "交卷后显示原文" in panel.review.toHtml()
+    assert not panel.review_mode
+    window.close()
+
+
+def test_listening_position_changed_ignores_when_material_is_none(qtbot, tmp_path):
+    window = MainWindow(tmp_path)
+    qtbot.addWidget(window)
+    window.show()
+    panel = window.pages["practice"].panels["listening"]
+    window.open_material("listening", "listening-urban-trees", mode="assisted")
+    qtbot.waitUntil(panel._can_seek_media, timeout=5000)
+    window.close()
+    assert panel.material is None
+    panel._position_changed(15000)
+
+
+def test_reading_scroll_restore_does_not_run_after_window_is_destroyed(qtbot, tmp_path):
+    from PySide6.QtCore import QCoreApplication, QEvent
+
+    window = MainWindow(tmp_path)
+    window.show()
+    window.open_material("reading", "reading-quiet-boredom", mode="strict")
+    window.close()
+    window.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    qtbot.wait(100)
+
+
+def test_reading_rapid_switch_restores_only_current_passage(qtbot, tmp_path):
+    window = MainWindow(tmp_path)
+    qtbot.addWidget(window)
+    window.resize(1180, 820)
+    window.show()
+    panel = window.pages["practice"].panels["reading"]
+    panel.passage.setFixedHeight(80)
+    first = "reading-quiet-boredom"
+    second = "reading4-walking-thinking"
+    window.db.save_reading_progress(first, 0, 550, 54, 0)
+    window.db.save_reading_progress(second, 0, 550, 87, 0)
+
+    window.open_material("reading", first, mode="strict")
+    window.open_material("reading", second, mode="strict")
+    bar = panel.passage.verticalScrollBar()
+    qtbot.waitUntil(lambda: bar.value() == 87)
+    assert panel.material["id"] == second
+
+    window.open_material("reading", first, mode="strict")
+    panel.reset_session()
+    bar.setValue(0)
+    qtbot.wait(100)
+    assert bar.value() == 0
+    window.close()

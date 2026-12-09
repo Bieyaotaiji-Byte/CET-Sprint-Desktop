@@ -577,6 +577,7 @@ class ListeningPanel(QWidget):
         self._update_now(pos)
 
     def _load_media(self) -> None:
+        self.now_label.clear()
         audio_path = self.material.get("audio_path", "")
         self._ensure_player()
         self._cancel_pending_restore()
@@ -679,7 +680,7 @@ class ListeningPanel(QWidget):
             self._show_review_panel()
 
     def _position_changed(self, value: int) -> None:
-        if self.player is None or self.player.source() != self._expected_source:
+        if self.material is None or self.player is None or self.player.source() != self._expected_source:
             return
         limit = self.slider.maximum() or max(0, int(self.player.duration()))
         pos = max(0, min(int(value), limit)) if limit else max(0, int(value))
