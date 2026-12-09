@@ -1524,3 +1524,41 @@ def test_reading_rapid_switch_restores_only_current_passage(qtbot, tmp_path):
     qtbot.wait(100)
     assert bar.value() == 0
     window.close()
+
+
+@pytest.mark.parametrize(("kind", "material_id"), [
+    ("reading", "reading-quiet-boredom"),
+    ("listening", "listening-part-time-job"),
+])
+def test_long_exercise_title_keeps_full_name_available(qtbot, tmp_path, kind, material_id):
+    window = MainWindow(tmp_path)
+    qtbot.addWidget(window)
+    window.resize(900, 620)
+    window.show()
+    window.open_material(kind, material_id, mode="strict")
+    panel = window.pages["practice"].panels[kind]
+    title = panel.title
+    full_title = "A longer exercise about listening and careful reading：双语强化练习"
+    title.setText(full_title)
+    qtbot.waitUntil(lambda: title.width() > 0)
+    assert title.fontMetrics().horizontalAdvance(full_title) > title.contentsRect().width()
+    assert window.width() == 900
+    assert title.text().endswith("…")
+    assert title.toolTip() == full_title
+    assert title.accessibleName() == full_title
+
+    window.resize(1680, 700)
+    qtbot.waitUntil(lambda: title.text() == full_title)
+    assert not title.toolTip()
+
+    window.resize(900, 620)
+    qtbot.waitUntil(lambda: title.text().endswith("…"))
+    font = title.font()
+    font.setPixelSize(40)
+    title.setFont(font)
+    chinese_title = "大学英语六级专项训练：城市微气候调节与生态环境改善实践"
+    title.setText(chinese_title)
+    assert title.text().endswith("…")
+    assert title.toolTip() == chinese_title
+    assert title.accessibleName() == chinese_title
+    window.close()

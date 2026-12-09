@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (
 from ..content import material_from_db
 from ..session import PracticeSession
 from ..stats import KIND_LABELS
-from .components import Card, PageHeader, button, empty_state, label, pill
+from .components import Card, ElidedLabel, PageHeader, button, empty_state, label, pill
 
 
 class ReadingPanel(QWidget):
@@ -129,7 +129,7 @@ class ReadingPanel(QWidget):
         self.back = button("← 返回列表", "ghost")
         self.back.clicked.connect(self._close)
         top.addWidget(self.back)
-        self.title = label("", "pageTitle", wrap=False)
+        self.title = ElidedLabel("pageTitle")
         self.title.setStyleSheet("font-size:17px;")
         top.addWidget(self.title, 1)
         self.mode_badge = pill("", "soft")
