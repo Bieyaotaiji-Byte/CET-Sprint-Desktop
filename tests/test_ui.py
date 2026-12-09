@@ -1,6 +1,7 @@
 """Qt UI smoke tests. Run headlessly through QT_QPA_PLATFORM=offscreen."""
 from __future__ import annotations
 
+import pytest
 from PySide6.QtCore import Qt
 
 from cet_sprint.ui.main_window import MainWindow
@@ -1397,3 +1398,58 @@ def test_vocabulary_fsrs_recall_shortcuts_duplicate_guard_cet_isolation_and_fall
     qtbot.wait(30)
     assert "CET4" in vocab.progress.text()
     window.close()
+
+
+@pytest.mark.parametrize(("kind", "materials"), [
+    ("listening", ("listening-urban-trees", "listening-part-time-job")),
+    ("reading", ("reading-quiet-boredom", "reading4-walking-thinking")),
+])
+def test_review_page_wrong_answer_reopens_matching_material_and_attempt(qtbot, tmp_path, kind, materials):
+    from PySide6.QtWidgets import QFrame, QLabel, QPushButton
+
+    window = MainWindow(tmp_path)
+    qtbot.addWidget(window)
+    window.show()
+    practice = window.pages["practice"]
+    panel = practice.panels[kind]
+    attempts = {}
+    for mid in materials:
+        window.open_material(kind, mid, mode="assisted")
+        attempts[mid] = (panel.material["title"], panel.session.attempt_id)
+        for idx, question in enumerate(panel.material["questions"]):
+            correct = int(question["correct"])
+            choice = (correct + 1) % len(question["choices"]) if idx == 0 else correct
+            if kind == "listening":
+                panel.blocks[idx].group.button(choice).click()
+            else:
+                panel.session.select(idx, choice)
+        if kind == "reading":
+            panel.session.save()
+        panel._submit()
+    assert {row["attempt_id"] for row in window.db.wrong_answers(kind)} == {
+        aid for _, aid in attempts.values()
+    }
+
+    for mid, (title, aid) in attempts.items():
+        window.go("review")
+        review = window.pages["review"]
+        tab = getattr(review, f"{kind}_tab")
+        review.tabs.setCurrentIndex(1 if kind == "listening" else 2)
+        qtbot.wait(30)
+        cards = [
+            card for card in tab.findChildren(QFrame)
+            if card.objectName() == "card"
+            and any(label.text() == title for label in card.findChildren(QLabel))
+        ]
+        assert len(cards) == 1
+        action = next(button for button in cards[0].findChildren(QPushButton) if button.text() == "回看这道题")
+        action.click()
+        assert window.stack.currentWidget() is practice
+        assert practice.tabs.currentWidget() is panel
+        assert panel.review_mode
+        assert panel.material["id"] == mid
+        assert panel.result["id"] == aid
+    window.close()
+    if kind == "listening":
+        assert panel.player.source().isEmpty()
+        qtbot.wait(50)
