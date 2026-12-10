@@ -4,7 +4,9 @@ from __future__ import annotations
 import pytest
 from PySide6.QtCore import Qt
 
+from cet_sprint.ui.components import ElidedLabel
 from cet_sprint.ui.main_window import MainWindow
+from cet_sprint.ui.theme import apply_theme
 
 
 def test_main_window_navigation_and_demo_seed(qtbot, tmp_path):
@@ -1530,35 +1532,64 @@ def test_reading_rapid_switch_restores_only_current_passage(qtbot, tmp_path):
     ("reading", "reading-quiet-boredom"),
     ("listening", "listening-part-time-job"),
 ])
-def test_long_exercise_title_keeps_full_name_available(qtbot, tmp_path, kind, material_id):
+def test_long_exercise_title_keeps_full_name_available(qtbot, qapp, tmp_path, kind, material_id):
+    prior_font, prior_palette, prior_style = qapp.font(), qapp.palette(), qapp.styleSheet()
     window = MainWindow(tmp_path)
     qtbot.addWidget(window)
-    window.resize(900, 620)
-    window.show()
-    window.open_material(kind, material_id, mode="strict")
     panel = window.pages["practice"].panels[kind]
-    title = panel.title
-    full_title = "A longer exercise about listening and careful reading：双语强化练习"
-    title.setText(full_title)
-    qtbot.waitUntil(lambda: title.width() > 0)
-    assert title.fontMetrics().horizontalAdvance(full_title) > title.contentsRect().width()
-    assert window.width() == 900
-    assert title.text().endswith("…")
-    assert title.toolTip() == full_title
-    assert title.accessibleName() == full_title
+    try:
+        apply_theme(qapp)
+        window.resize(900, 620)
+        window.show()
+        window.open_material(kind, material_id, mode="strict")
+        title = panel.title
+        full_title = "CET listening and careful reading · 双语强化练习 " * 6
+        title.setText(full_title)
+        qtbot.waitUntil(lambda: title.text().endswith("…"))
+        assert window.width() == 900
+        assert 0 < title.contentsRect().width() < title.fontMetrics().horizontalAdvance(full_title)
+        assert title.toolTip() == full_title
+        assert title.accessibleName() == full_title
+        assert panel.back.isVisible() and panel.back.isEnabled()
 
-    window.resize(1680, 700)
-    qtbot.waitUntil(lambda: title.text() == full_title)
+        starting_size = title.fontInfo().pixelSize()
+        window.set_font_scale(1.35)
+        assert title.fontInfo().pixelSize() > starting_size
+        assert title.accessibleName() == full_title
+        assert panel.back.isVisible() and panel.back.isEnabled()
+    finally:
+        panel.reset_session()
+        window.close()
+        qapp.setStyleSheet(prior_style)
+        qapp.setPalette(prior_palette)
+        qapp.setFont(prior_font)
+
+
+def test_elided_label_uses_actual_width_and_resolves_font_change(qtbot):
+    title = ElidedLabel("testTitle")
+    qtbot.addWidget(title)
+    label_text = "CET-6 城市微气候调节与生态环境改善实践"
+    font = title.font()
+    font.setPixelSize(16)
+    title.setFont(font)
+    title.setText(label_text)
+    adequate_width = title.fontMetrics().horizontalAdvance(label_text) + 24
+    title.resize(adequate_width, 80)
+    title.show()
+    qtbot.waitUntil(lambda: title.text() == label_text)
     assert not title.toolTip()
 
-    window.resize(900, 620)
+    title.resize(adequate_width // 2, 80)
     qtbot.waitUntil(lambda: title.text().endswith("…"))
-    font = title.font()
+    assert title.toolTip() == label_text
+    assert title.accessibleName() == label_text
+    title.resize(adequate_width, 80)
+    qtbot.waitUntil(lambda: title.text() == label_text)
+    assert not title.toolTip()
+
     font.setPixelSize(40)
     title.setFont(font)
-    chinese_title = "大学英语六级专项训练：城市微气候调节与生态环境改善实践"
-    title.setText(chinese_title)
-    assert title.text().endswith("…")
-    assert title.toolTip() == chinese_title
-    assert title.accessibleName() == chinese_title
-    window.close()
+    assert title.fontInfo().pixelSize() == 40
+    qtbot.waitUntil(lambda: title.text().endswith("…"))
+    assert title.toolTip() == label_text
+    assert title.accessibleName() == label_text

@@ -19,7 +19,8 @@ HIGHLIGHT = "#FFE7A3"
 
 
 def apply_theme(app: QApplication, font_scale: float = 1.0) -> None:
-    base = 15 * max(0.8, min(1.35, font_scale))
+    scale = max(0.8, min(1.35, font_scale))
+    base = 15 * scale
     family = {
         "darwin": "PingFang SC",
         "win32": "Microsoft YaHei UI",
@@ -43,6 +44,7 @@ def apply_theme(app: QApplication, font_scale: float = 1.0) -> None:
         QLabel {{ background: transparent; }}
         QLabel#brand {{ font-size: {int(base * 1.9)}px; font-weight: 700; color: #143E32; }}
         QLabel#pageTitle {{ font-size: {int(base * 1.55)}px; font-weight: 700; }}
+        QLabel#exerciseTitle {{ font-size: {int(17 * scale)}px; font-weight: 700; }}
         QLabel#subtitle {{ color: {MUTED}; }}
         QLabel#muted {{ color: {MUTED}; }}
         QLabel#metric {{ font-size: {int(base * 1.75)}px; font-weight: 700; color: {ACCENT}; }}
