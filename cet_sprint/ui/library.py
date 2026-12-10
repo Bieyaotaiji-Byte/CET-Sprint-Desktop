@@ -149,6 +149,7 @@ class LibraryPage(QWidget):
         if not path:
             return
         try:
+            self.main._flush_active_sessions()
             target = self.main.db.backup(path)
             QMessageBox.information(self, "备份完成", f"已导出：\n{target}\n\n可用「恢复备份」校验并恢复。")
         except Exception as exc:  # noqa: BLE001 - user-facing import boundary

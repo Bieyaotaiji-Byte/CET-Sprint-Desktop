@@ -2760,3 +2760,114 @@ def test_progress_level_switch_refreshes_stats_empty_state_and_preserves_db_and_
     assert writing.session is not None and writing.session.attempt_id == writing_draft_aid
     assert writing.editor.toPlainText() == "Unfinished progress-switch writing draft."
     window.close()
+
+
+def test_library_backup_flushes_active_drafts_and_handles_cancel_and_flush_failure(qtbot, tmp_path, monkeypatch):
+    """LibraryPage._backup flushes unflushed writing/reading drafts before SQLite snapshot, skips on cancel, and aborts on flush failure."""
+    import json
+    import sqlite3
+    from PySide6.QtWidgets import QFileDialog, QMessageBox, QPushButton
+    from cet_sprint.db import Database
+
+    data_dir = tmp_path / "live_data"
+    window = MainWindow(data_dir)
+    qtbot.addWidget(window)
+    window.show()
+    qtbot.wait(100)
+
+    practice = window.pages["practice"]
+    reading = practice.panels["reading"]
+    writing = practice.panels["writing"]
+
+    # Seed one completed reading attempt first to verify submitted history is never altered.
+    window.open_material("reading", "reading4-walking-thinking", mode="assisted")
+    completed_aid = reading.session.attempt_id
+    for idx, q in enumerate(reading.material["questions"]):
+        reading.session.select(idx, int(q["correct"]))
+    reading.session.save()
+    reading._submit()
+    completed_before = dict(window.db.get_attempt(completed_aid))
+
+    # Open active writing draft, pause autosave timer, type text without flushing to DB.
+    window.open_material("writing", "writing-failure-learning", mode="assisted")
+    writing._save_timer.stop()
+    writing_aid = writing.session.attempt_id
+    latest_text = "Unflushed writing draft that must enter backup ZIP."
+    writing.editor.setPlainText(latest_text)
+
+    # Open active reading draft, pause autosave timer, record in-memory answer without flushing to DB.
+    window.open_material("reading", "reading-quiet-boredom", mode="assisted")
+    reading._save_timer.stop()
+    reading_aid = reading.session.attempt_id
+    reading.session.select(0, 2)
+
+    # Verify both inputs are genuinely NOT yet flushed to SQLite before export.
+    assert json.loads(window.db.get_attempt(writing_aid)["draft_json"]).get("text", "") == ""
+    assert json.loads(window.db.get_attempt(reading_aid)["draft_json"]).get("answers", {}) == {}
+
+    window.go("library")
+    qtbot.wait(30)
+    library = window.pages["library"]
+    export_btn = next(b for b in library.findChildren(QPushButton) if b.text() == "导出备份")
+
+    infos: list[tuple[str, str]] = []
+    warnings: list[tuple[str, str]] = []
+    monkeypatch.setattr(QMessageBox, "information", lambda _p, title, text: infos.append((title, text)))
+    monkeypatch.setattr(QMessageBox, "warning", lambda _p, title, text: warnings.append((title, text)))
+
+    # 1) Cancel file dialog: must NOT call _flush_active_sessions and must NOT create ZIP.
+    flush_calls = 0
+    real_flush = window._flush_active_sessions
+
+    def spy_flush():
+        nonlocal flush_calls
+        flush_calls += 1
+        return real_flush()
+
+    monkeypatch.setattr(window, "_flush_active_sessions", spy_flush)
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **kw: ("", ""))
+    export_btn.click()
+    assert flush_calls == 0
+    assert infos == [] and warnings == []
+    assert json.loads(window.db.get_attempt(writing_aid)["draft_json"]).get("text", "") == ""
+    assert json.loads(window.db.get_attempt(reading_aid)["draft_json"]).get("answers", {}) == {}
+
+    # 2) Flush failure: shows existing failure warning, does NOT create ZIP, does NOT report success.
+    failed_zip = tmp_path / "should_not_exist.zip"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **kw: (str(failed_zip), "Zip 备份 (*.zip)"))
+    monkeypatch.setattr(
+        window,
+        "_flush_active_sessions",
+        lambda: (_ for _ in ()).throw(sqlite3.OperationalError("simulated flush error")),
+    )
+    export_btn.click()
+    assert not failed_zip.exists()
+    assert infos == []
+    assert len(warnings) == 1 and warnings[0][0] == "备份失败" and "simulated flush error" in warnings[0][1]
+
+    # 3) Valid export path: flushes active drafts before SQLite snapshot; restored ZIP contains latest drafts.
+    monkeypatch.setattr(window, "_flush_active_sessions", spy_flush)
+    ok_zip = tmp_path / "real_backup.zip"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **kw: (str(ok_zip), "Zip 备份 (*.zip)"))
+    export_btn.click()
+    assert flush_calls == 1
+    assert ok_zip.is_file()
+    assert len(infos) == 1 and infos[0][0] == "备份完成"
+
+    restore_dir = tmp_path / "restored_data"
+    Database.restore_backup(ok_zip, restore_dir)
+    with Database(restore_dir / "study.sqlite3") as restored_db:
+        w_row = restored_db.get_attempt(writing_aid)
+        assert w_row is not None and w_row["status"] == "in_progress"
+        assert json.loads(w_row["draft_json"])["text"] == latest_text
+
+        r_row = restored_db.get_attempt(reading_aid)
+        assert r_row is not None and r_row["status"] == "in_progress"
+        assert json.loads(r_row["draft_json"])["answers"] == {"0": 2}
+
+        c_row = restored_db.get_attempt(completed_aid)
+        assert c_row is not None and c_row["status"] == "completed"
+        assert c_row["score"] == completed_before["score"]
+        assert c_row["completed_at"] == completed_before["completed_at"]
+
+    window.close()
