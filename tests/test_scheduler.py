@@ -4,7 +4,14 @@ from __future__ import annotations
 from datetime import date
 
 from cet_sprint.content import ensure_demo_content
-from cet_sprint.scheduler import build_plan, day_bounds, day_key, item_is_complete, next_action
+from cet_sprint.scheduler import (
+    build_plan,
+    day_bounds,
+    day_key,
+    item_is_complete,
+    next_action,
+    schedule_hint,
+)
 from cet_sprint.stats import progress_summary, recent_attempt_lines
 
 
@@ -39,14 +46,80 @@ def test_demo_plan_contains_all_four_skills(db, tmp_path, demo_dir):
     assert "reading" in kinds
     assert "writing" in kinds
     assert "translation" in kinds
+    assert sum(item["minutes"] for item in plan) <= 90
 
 
 def test_emergency_mode_keeps_plan_small(db, tmp_path, demo_dir):
     ensure_demo_content(db, tmp_path / "content", demo_dir)
     seed_cards(db)
+    plan15 = build_plan(db, "CET6", minutes=15, day=day_key())
+    assert [(item["kind"], item["minutes"]) for item in plan15] == [
+        ("listening", 8),
+        ("writing", 7),
+    ]
+    assert sum(item["minutes"] for item in plan15) == 15
+
+    plan20 = build_plan(db, "CET6", minutes=20, day=day_key())
+    assert [(item["kind"], item["minutes"]) for item in plan20] == [
+        ("listening", 8),
+        ("writing", 7),
+        ("vocabulary", 5),
+    ]
+    assert sum(item["minutes"] for item in plan20) == 20
+
+
+def test_plan_respects_budget_cap_and_core_skills_across_boundaries(db, tmp_path, demo_dir):
+    ensure_demo_content(db, tmp_path / "content", demo_dir)
+    seed_cards(db)
+    for raw_budget in (10, 15, 20, 21, 24, 25, 30, 45, 46, 59, 60, 75, 90, 180):
+        clamped = max(15, min(180, raw_budget))
+        plan = build_plan(db, "CET6", minutes=raw_budget, day=day_key())
+        total = sum(item["minutes"] for item in plan)
+        kinds = {item["kind"] for item in plan}
+        assert total <= clamped, f"budget={raw_budget} overflowed: {total} > {clamped}"
+        assert {"listening", "writing"} <= kinds, f"budget={raw_budget} dropped core skills: {kinds}"
+        if raw_budget == 60:
+            assert total == 60
+            assert kinds == {"vocabulary", "listening", "reading", "writing"}
+        if raw_budget in (75, 90):
+            assert "translation" in kinds
+
+
+def test_plan_fallbacks_when_core_materials_missing(db, tmp_path, demo_dir):
+    ensure_demo_content(db, tmp_path / "content", demo_dir)
+    seed_cards(db)
+    # Remove listening and writing: should still yield executable fallback within 15 minutes.
+    db.conn.execute("DELETE FROM materials WHERE level='CET6' AND kind IN ('listening', 'writing')")
+    db.conn.commit()
     plan = build_plan(db, "CET6", minutes=15, day=day_key())
-    assert {item["kind"] for item in plan} == {"vocabulary", "listening", "translation"}
-    assert all(item["minutes"] <= 10 for item in plan if item["kind"] != "translation")
+    assert plan
+    assert sum(item["minutes"] for item in plan) <= 15
+    assert all(item["kind"] != "library" for item in plan)
+
+    # Keep only translation (no cards, no other skills): segmented translation within 15 minutes.
+    db.conn.execute("DELETE FROM cards WHERE level='CET6'")
+    db.conn.execute("DELETE FROM materials WHERE level='CET6' AND kind != 'translation'")
+    db.conn.commit()
+    only_trans = build_plan(db, "CET6", minutes=15, day=day_key())
+    assert [item["kind"] for item in only_trans] == ["translation"]
+    assert 0 < only_trans[0]["minutes"] <= 15
+
+    # Completely empty profile at 15 minutes keeps the 5-minute import fallback.
+    db.conn.execute("DELETE FROM materials WHERE level='CET6'")
+    db.conn.commit()
+    empty_plan = build_plan(db, "CET6", minutes=15, day=day_key())
+    assert [(item["kind"], item["minutes"]) for item in empty_plan] == [("library", 5)]
+
+
+def test_schedule_hint_matches_tiers():
+    h15 = schedule_hint(15)
+    h30 = schedule_hint(30)
+    h60 = schedule_hint(60)
+    h90 = schedule_hint(90)
+    assert len({h15, h30, h60, h90}) == 4
+    assert "听力" in h15 and "写作" in h15
+    assert "60" in h60
+    assert "翻译" in h90
 
 
 def test_item_completion_reads_reviews_and_attempts(db, tmp_path, demo_dir):

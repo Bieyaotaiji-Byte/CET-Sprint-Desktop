@@ -55,7 +55,12 @@ class SettingsPage(QWidget):
         row.addWidget(self.minutes)
         row.addStretch(1)
         exam_card.body.addLayout(row)
-        exam_card.body.addWidget(label("默认 60 分钟：10 分钟到期复习 + 20 分钟听力 + 15 分钟阅读 + 15 分钟写译。", "muted"))
+        exam_card.body.addWidget(
+            label(
+                "15–20 分钟优先听力与写作（20 分钟补词卡）；60 分钟为词卡+听力+阅读+写作，75 分钟起含翻译。仅作训练估时，非全真模拟。",
+                "muted",
+            )
+        )
         self.layout.addWidget(exam_card)
         look_card = Card()
         look_card.body.addWidget(label("显示", "pageTitle"))
