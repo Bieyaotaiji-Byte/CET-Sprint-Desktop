@@ -1675,3 +1675,52 @@ def test_leaving_exercise_clears_hidden_title_until_next_material(qtbot, tmp_pat
         assert panel.title.toolTip() != long_title
     finally:
         window.close()
+
+
+def test_reading_nav_counter_stays_single_line(qtbot, qapp, tmp_path):
+    prior_font, prior_palette, prior_style = qapp.font(), qapp.palette(), qapp.styleSheet()
+    window = MainWindow(tmp_path)
+    qtbot.addWidget(window)
+    panel = window.pages["practice"].panels["reading"]
+
+    def check_counter(expected):
+        qtbot.wait(30)
+        counter = panel.counter
+        assert counter.text() == expected
+        assert counter.contentsRect().width() >= counter.fontMetrics().horizontalAdvance(expected)
+        assert counter.height() < 2 * counter.fontMetrics().height()
+        controls = (panel.prev, panel.next, counter, panel.submit_button)
+        for widget in controls:
+            assert widget.isVisible()
+            assert widget.parentWidget().rect().contains(widget.geometry())
+        for left, right in zip(controls, controls[1:]):
+            assert left.geometry().right() < right.geometry().left()
+
+    try:
+        apply_theme(qapp)
+        window.resize(1080, 820)
+        window.show()
+        window.open_material("reading", "reading-quiet-boredom", mode="strict")
+        qtbot.waitUntil(lambda: panel.passage.isVisible() and panel.qscroll.isVisible())
+        check_counter("1 / 5")
+
+        base_height = panel.counter.fontMetrics().height()
+        window.resize(1280, 840)
+        window.set_font_scale(1.35)
+        qtbot.waitUntil(lambda: panel.counter.fontMetrics().height() > base_height)
+        assert panel.passage.isVisible() and panel.qscroll.isVisible()
+        check_counter("1 / 5")
+        panel.next.click()
+        check_counter("2 / 5")
+
+        window.set_font_scale(1.0)
+        window.resize(900, 620)
+        qtbot.waitUntil(lambda: panel.pane_toggle.isVisible() and not panel.passage.isVisible())
+        assert not panel.single_toggle.isEnabled()
+        assert panel.qscroll.isVisible()
+        check_counter("2 / 5")
+    finally:
+        window.close()
+        qapp.setStyleSheet(prior_style)
+        qapp.setPalette(prior_palette)
+        qapp.setFont(prior_font)

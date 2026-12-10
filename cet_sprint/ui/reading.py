@@ -186,7 +186,7 @@ class ReadingPanel(QWidget):
         self.prev.clicked.connect(lambda: self._go(-1))
         self.next = button("下一题", "secondary")
         self.next.clicked.connect(lambda: self._go(1))
-        self.counter = label("", "muted")
+        self.counter = label("", "muted", wrap=False)
         self.submit_button = button("交卷并看详解", "primary")
         self.submit_button.clicked.connect(self._submit)
         row.addWidget(self.prev)
