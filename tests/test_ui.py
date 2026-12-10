@@ -1776,3 +1776,69 @@ def test_reading_keyboard_selection_keeps_radio_focus(qtbot, qapp, tmp_path):
         assert panel._buttons[0].isChecked() and answered_badge_visible()
     finally:
         window.close()
+
+
+@pytest.mark.parametrize("size", [(1180, 820), (900, 620)])
+def test_listening_back_restores_same_material_focus(qtbot, qapp, tmp_path, size):
+    from PySide6.QtCore import QEvent
+    from PySide6.QtWidgets import QPushButton
+
+    window = MainWindow(tmp_path)
+    qtbot.addWidget(window)
+    panel = window.pages["practice"].panels["listening"]
+
+    def pump():
+        qapp.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        qapp.processEvents()
+
+    def press(widget):
+        qtbot.keyClick(widget, Qt.Key.Key_Space)
+        pump()
+
+    try:
+        with window.db.conn:
+            window.db.conn.execute("UPDATE materials SET level='CET6' WHERE id='listening-part-time-job'")
+        window.resize(*size)
+        window.show()
+        window.activateWindow()
+        qtbot.waitUntil(window.isActiveWindow)
+        window.open_practice("listening")
+        pump()
+        rows = window.db.list_materials("listening", "CET6")
+        assert len(rows) == 2
+        second = rows[1]["id"]
+
+        def actions():
+            return [b for b in panel.list_body.findChildren(QPushButton) if b.text() in ("开始", "继续")]
+
+        actions()[1].setFocus()
+        press(qapp.focusWidget())
+        assert panel.material["id"] == second
+        radio = panel.blocks[0].group.button(1)
+        radio.setFocus()
+        press(radio)
+        assert panel.session.answers[0] == 1
+
+        panel.back.setFocus()
+        press(panel.back)
+        assert panel.stack.currentWidget() is panel.list_page
+        assert qapp.focusWidget() is actions()[1]
+        assert qapp.focusWidget().text() == "继续"
+        panel.refresh()
+        pump()
+        assert qapp.focusWidget() is actions()[1]
+        press(qapp.focusWidget())
+        assert panel.material["id"] == second
+        assert panel.session.answers[0] == 1
+
+        qtbot.mouseClick(panel.back, Qt.MouseButton.LeftButton)
+        pump()
+        assert qapp.focusWidget() is actions()[1]
+        with window.db.conn:
+            window.db.conn.execute("UPDATE materials SET level='CET4' WHERE kind='listening'")
+        panel.refresh()
+        pump()
+        assert not actions()
+        assert qapp.focusWidget().text() == "导入听力包"
+    finally:
+        window.close()

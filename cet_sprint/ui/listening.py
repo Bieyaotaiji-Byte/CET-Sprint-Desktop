@@ -9,6 +9,7 @@ import time
 from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtWidgets import (
+    QApplication,
     QButtonGroup,
     QCheckBox,
     QComboBox,
@@ -16,6 +17,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMessageBox,
+    QPushButton,
     QRadioButton,
     QScrollArea,
     QSlider,
@@ -164,6 +166,7 @@ class ListeningPanel(QWidget):
         self.review_mode = False
         self.result = None
         self.blocks: list[QuestionBlock] = []
+        self._list_actions: dict[str, QPushButton] = {}
         self.audio_error = False
         self.player: QMediaPlayer | None = None
         self.output: QAudioOutput | None = None
@@ -225,9 +228,9 @@ class ListeningPanel(QWidget):
         head.addStretch(1)
         self.list_level = label("", "muted")
         head.addWidget(self.list_level)
-        import_button = button("导入听力包", "secondary")
-        import_button.clicked.connect(self._import)
-        head.addWidget(import_button)
+        self.import_button = button("导入听力包", "secondary")
+        self.import_button.clicked.connect(self._import)
+        head.addWidget(self.import_button)
         self.list_layout.addLayout(head)
         self.list_body = Card()
         self.list_layout.addWidget(self.list_body)
@@ -244,6 +247,10 @@ class ListeningPanel(QWidget):
 
     def refresh(self) -> None:
         self.list_level.setText(self.main.level)
+        focused = QApplication.focusWidget()
+        keep_focus = focused is not None and self.list_body.isAncestorOf(focused)
+        focused_id = next((mid for mid, action in self._list_actions.items() if action is focused), None)
+        self._list_actions.clear()
         body = self.list_body.body
         while body.count():
             item = body.takeAt(0)
@@ -258,6 +265,8 @@ class ListeningPanel(QWidget):
                     button("去资料库", "primary"),
                 )
             )
+            if keep_focus:
+                self._focus_list_action()
             return
         for row in materials:
             content = self.main.db.material_content(row["id"])
@@ -302,12 +311,15 @@ class ListeningPanel(QWidget):
                         mid, mode="strict" if combo.currentIndex() == 1 else "assisted"
                     )
                 )
+            self._list_actions[row["id"]] = action
             row_layout.addWidget(action)
             if last:
                 review = button("看上次", "secondary")
                 review.clicked.connect(lambda _=False, mid=row["id"], aid=last["id"]: self.open(mid, attempt_id=aid, review=True))
                 row_layout.addWidget(review)
             body.addWidget(card)
+        if keep_focus:
+            self._focus_list_action(focused_id)
 
     # --------------------------------------------------------------- session
     def _build_session(self) -> None:
@@ -1062,7 +1074,18 @@ class ListeningPanel(QWidget):
         self.review_mode = False
         self.stack.setCurrentWidget(self.list_page)
 
+    def _focus_list_action(self, material_id: str | None = None) -> None:
+        if not self.isVisible() or self.stack.currentWidget() is not self.list_page:
+            return
+        target = self._list_actions.get(material_id) if material_id is not None else None
+        if target is None:
+            target = next(iter(self._list_actions.values()), self.import_button)
+        if target.isEnabled():
+            target.setFocus(Qt.FocusReason.OtherFocusReason)
+
     def _close(self) -> None:
+        material_id = self.material["id"] if self.material is not None else None
         self._save()
         self.reset_session()
         self.refresh()
+        self._focus_list_action(material_id)
