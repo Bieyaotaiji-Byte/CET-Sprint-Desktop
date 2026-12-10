@@ -1502,6 +1502,46 @@ def test_reading_scroll_restore_does_not_run_after_window_is_destroyed(qtbot, tm
     qtbot.wait(100)
 
 
+def test_reading_close_quiesces_autosave_and_persists_draft(qtbot, tmp_path):
+    window = MainWindow(tmp_path)
+    qtbot.addWidget(window)
+    window.resize(1180, 820)
+    window.show()
+    panel = window.pages["practice"].panels["reading"]
+    panel.passage.setFixedHeight(80)
+    material_id = "reading-quiet-boredom"
+    window.open_material("reading", material_id, mode="strict")
+    bar = panel.passage.verticalScrollBar()
+    qtbot.waitUntil(lambda: bar.maximum() >= 87 and not panel._scroll_restore_timer.isActive())
+    panel.session.select(0, 1)
+    panel.current_index = 1
+    bar.setValue(87)
+    panel._save_timer.start(20)
+    try:
+        # Intentionally keep the closed QWidget alive through another timer cycle.
+        assert window.close()
+        assert not panel._save_timer.isActive()
+        assert not panel._scroll_restore_timer.isActive()
+        qtbot.wait(60)
+    finally:
+        panel._save_timer.stop()
+        panel._scroll_restore_timer.stop()
+
+    resumed = MainWindow(tmp_path)
+    qtbot.addWidget(resumed)
+    resumed.resize(1180, 820)
+    resumed.show()
+    resumed_panel = resumed.pages["practice"].panels["reading"]
+    resumed_panel.passage.setFixedHeight(80)
+    try:
+        resumed.open_material("reading", material_id, mode="strict")
+        qtbot.waitUntil(lambda: resumed_panel.passage.verticalScrollBar().value() == 87)
+        assert resumed_panel.session.answers == {0: 1}
+        assert resumed_panel.current_index == 1
+    finally:
+        resumed.close()
+
+
 def test_reading_rapid_switch_restores_only_current_passage(qtbot, tmp_path):
     window = MainWindow(tmp_path)
     qtbot.addWidget(window)
@@ -1552,9 +1592,13 @@ def test_long_exercise_title_keeps_full_name_available(qtbot, qapp, tmp_path, ki
         assert title.accessibleName() == full_title
         assert panel.back.isVisible() and panel.back.isEnabled()
 
-        starting_size = title.fontInfo().pixelSize()
+        assert title.font().pixelSize() == 17
+        starting_height = title.fontMetrics().height()
+        starting_advance = title.fontMetrics().horizontalAdvance(full_title)
         window.set_font_scale(1.35)
-        assert title.fontInfo().pixelSize() > starting_size
+        qtbot.waitUntil(lambda: title.font().pixelSize() == 22)
+        assert title.fontMetrics().height() > starting_height
+        assert title.fontMetrics().horizontalAdvance(full_title) > starting_advance
         assert title.accessibleName() == full_title
         assert panel.back.isVisible() and panel.back.isEnabled()
     finally:
@@ -1587,9 +1631,13 @@ def test_elided_label_uses_actual_width_and_resolves_font_change(qtbot):
     qtbot.waitUntil(lambda: title.text() == label_text)
     assert not title.toolTip()
 
+    starting_height = title.fontMetrics().height()
+    starting_advance = title.fontMetrics().horizontalAdvance(label_text)
     font.setPixelSize(40)
     title.setFont(font)
-    assert title.fontInfo().pixelSize() == 40
+    assert title.font().pixelSize() == 40
+    assert title.fontMetrics().height() > starting_height
+    assert title.fontMetrics().horizontalAdvance(label_text) > starting_advance
     qtbot.waitUntil(lambda: title.text().endswith("…"))
     assert title.toolTip() == label_text
     assert title.accessibleName() == label_text

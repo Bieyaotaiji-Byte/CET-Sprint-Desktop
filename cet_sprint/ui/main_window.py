@@ -413,8 +413,8 @@ class MainWindow(QWidget):
     def closeEvent(self, event) -> None:  # noqa: N802
         practice = self.pages["practice"]
         listening = practice.panels["listening"]
+        reading = practice.panels["reading"]
         try:
-            reading = practice.panels["reading"]
             if reading.material:
                 reading._save_progress()
             if listening.session:
@@ -427,8 +427,12 @@ class MainWindow(QWidget):
                 translation._save()
         finally:
             try:
-                # Late media notifications must not access a closed database.
-                listening.reset_session()
+                # Stop reading autosave and scroll callbacks before closing SQLite.
+                reading.reset_session()
             finally:
-                self.db.close()
+                try:
+                    # Late media notifications must not access a closed database.
+                    listening.reset_session()
+                finally:
+                    self.db.close()
         super().closeEvent(event)
