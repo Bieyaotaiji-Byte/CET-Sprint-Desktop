@@ -301,8 +301,8 @@ class ListeningPanel(QWidget):
             if unfinished:
                 action = button("继续", "primary")
                 action.clicked.connect(
-                    lambda _=False, mid=row["id"], aid=unfinished["id"]: self.open(
-                        mid, attempt_id=aid, mode=unfinished["mode"]
+                    lambda _=False, mid=row["id"], aid=unfinished["id"], saved_mode=unfinished["mode"]: self.open(
+                        mid, attempt_id=aid, mode=saved_mode
                     )
                 )
             else:

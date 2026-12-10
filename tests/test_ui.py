@@ -1969,3 +1969,100 @@ def test_today_repeated_refresh_clears_child_layouts_and_keeps_latest_entries(qt
     finally:
         window.close()
         pump()
+
+
+def test_listening_list_continue_binds_each_row_draft_mode(qtbot, tmp_path, monkeypatch):
+    import sys
+
+    window = MainWindow(tmp_path)
+    qtbot.addWidget(window)
+    window.show()
+    qtbot.wait(100)
+    try:
+        # Put both bundled listening demo materials into CET6 so the list has two rows.
+        window.db.conn.execute("UPDATE materials SET level='CET6' WHERE kind='listening'")
+        window.db.conn.commit()
+        materials = window.db.list_materials("listening", "CET6")
+        assert len(materials) == 2
+        first, second = materials[0], materials[1]
+
+        # Row 1 has a strict draft; Row 2 has no draft.
+        strict_aid = window.db.create_attempt(
+            first["id"], "listening", "strict", "CET6", 4, assistance={"mode": "strict"}
+        )
+        window.db.save_draft(
+            strict_aid,
+            {"answers": {"0": 1}, "position_ms": 4200, "text": "", "current_index": 0},
+            assistance={"mode": "strict"},
+            material_id=first["id"],
+        )
+
+        slot_errors: list[BaseException] = []
+        monkeypatch.setattr(sys, "excepthook", lambda exc_type, exc, tb: slot_errors.append(exc))
+
+        window.open_practice("listening")
+        panel = window.pages["practice"].panels["listening"]
+        panel.refresh()
+        qtbot.wait(40)
+
+        assert panel._list_actions[first["id"]].text() == "继续"
+        assert panel._list_actions[second["id"]].text() == "开始"
+        qtbot.mouseClick(panel._list_actions[first["id"]], Qt.MouseButton.LeftButton)
+        qtbot.wait(60)
+
+        assert not slot_errors, f"Unexpected Qt slot exception: {slot_errors!r}"
+        assert panel.session is not None
+        assert panel.material["id"] == first["id"]
+        assert panel.session.attempt_id == strict_aid
+        assert panel.mode == "strict" and panel.session.mode == "strict"
+        assert panel.mode_badge.text() == "严格模式"
+        assert panel.session.answers == {0: 1}
+        assert panel.session.position_ms == 4200
+
+        # Now give Row 2 an assisted draft and verify Row 1 still passes its own id/mode.
+        panel._close()
+        qtbot.wait(40)
+        assisted_aid = window.db.create_attempt(
+            second["id"], "listening", "assisted", "CET6", 4, assistance={"mode": "assisted"}
+        )
+        window.db.save_draft(
+            assisted_aid,
+            {"answers": {"0": 2}, "position_ms": 9100, "text": "", "current_index": 0},
+            assistance={"mode": "assisted"},
+            material_id=second["id"],
+        )
+        panel.refresh()
+        qtbot.wait(40)
+        assert panel._list_actions[first["id"]].text() == "继续"
+        assert panel._list_actions[second["id"]].text() == "继续"
+
+        opened: list[tuple[str, str | None, str]] = []
+        real_open = panel.open
+
+        def spy_open(material_id, attempt_id=None, review=False, mode="assisted"):
+            opened.append((material_id, attempt_id, mode))
+            return real_open(material_id, attempt_id=attempt_id, review=review, mode=mode)
+
+        monkeypatch.setattr(panel, "open", spy_open)
+
+        qtbot.mouseClick(panel._list_actions[first["id"]], Qt.MouseButton.LeftButton)
+        qtbot.wait(60)
+        assert not slot_errors, f"Unexpected Qt slot exception: {slot_errors!r}"
+        assert opened == [(first["id"], strict_aid, "strict")]
+        assert panel.session.attempt_id == strict_aid
+        assert panel.mode == "strict"
+        assert panel.session.answers == {0: 1}
+        assert panel.session.position_ms == 4200
+
+        panel._close()
+        qtbot.wait(40)
+        qtbot.mouseClick(panel._list_actions[second["id"]], Qt.MouseButton.LeftButton)
+        qtbot.wait(60)
+        assert opened[-1] == (second["id"], assisted_aid, "assisted")
+        assert panel.session.attempt_id == assisted_aid
+        assert panel.mode == "assisted"
+        assert panel.session.answers == {0: 2}
+        assert panel.session.position_ms == 9100
+    finally:
+        window.close()
+        qtbot.wait(20)
