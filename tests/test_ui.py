@@ -2639,3 +2639,124 @@ def test_review_level_switch_refreshes_vocab_only_preserving_tab_wrongs_and_draf
     assert writing.session is not None and writing.session.attempt_id == writing_draft_aid
     assert writing.editor.toPlainText() == "Unsaved review-switch writing draft."
     window.close()
+
+
+def test_progress_level_switch_refreshes_stats_empty_state_and_preserves_db_and_drafts(qtbot, tmp_path):
+    """Switching exam level on ProgressPage refreshes metrics, tables, chart and next action without mutating DB or drafts."""
+    window = MainWindow(tmp_path)
+    qtbot.addWidget(window)
+    window.show()
+    qtbot.wait(100)
+
+    practice = window.pages["practice"]
+    reading = practice.panels["reading"]
+    progress = window.pages["progress"]
+
+    def submit_reading(mid: str, mode: str) -> None:
+        window.open_material("reading", mid, mode=mode)
+        for idx, question in enumerate(reading.material["questions"]):
+            reading.session.select(idx, int(question["correct"]))
+        reading.session.save()
+        reading._submit()
+
+    def kind_row(label_text: str) -> tuple[str, str]:
+        for r in range(progress.kind_table.rowCount()):
+            if progress.kind_table.item(r, 0).text() == label_text:
+                return progress.kind_table.item(r, 1).text(), progress.kind_table.item(r, 2).text()
+        raise AssertionError(f"missing kind row {label_text}")
+
+    def attempts_snapshot() -> list[tuple]:
+        rows = window.db.conn.execute(
+            "SELECT id, material_id, kind, mode, level, status, score, total, draft_json FROM attempts ORDER BY id"
+        ).fetchall()
+        return [tuple(row) for row in rows]
+
+    # 1) Only submit 1 CET6 reading (strict), plus keep an active unfinished writing draft.
+    submit_reading("reading-quiet-boredom", mode="strict")
+    window.open_material("writing", "writing-failure-learning", mode="assisted")
+    writing = practice.panels["writing"]
+    writing_draft_aid = writing.session.attempt_id
+    writing.editor.setPlainText("Unfinished progress-switch writing draft.")
+
+    # Enter ProgressPage on CET6: completed=1, independent=1, assisted=0, 1 recent row, CET6 next action.
+    window.go("progress")
+    qtbot.wait(30)
+    assert window.stack.currentWidget() is progress
+    assert progress.m_completed.value.text() == "1"
+    assert progress.m_independent.value.text() == "1"
+    assert progress.m_assisted.value.text() == "0"
+    assert progress.m_streak.value.text() == "1"
+    assert progress.recent_table.rowCount() == 1
+    assert progress.recent_table.item(0, 1).text() == "The Quiet Power of Boredom"
+    assert "（CET6）" in progress.next_hint.text()
+    assert sum(item["count"] for item in progress.chart.data) == 1
+    assert kind_row("阅读")[0] == "1"
+
+    before_attempts = attempts_snapshot()
+
+    # Switch to CET4 while staying on ProgressPage -> immediately shows CET4 empty state.
+    window.level_combo.setCurrentText("CET4")
+    qtbot.wait(30)
+    assert window.stack.currentWidget() is progress
+    assert progress.m_completed.value.text() == "0"
+    assert progress.m_independent.value.text() == "0"
+    assert progress.m_assisted.value.text() == "0"
+    assert progress.m_streak.value.text() == "0"
+    assert progress.recent_table.rowCount() == 0
+    assert "（CET4）" in progress.next_hint.text() and "（CET6）" not in progress.next_hint.text()
+    assert sum(item["count"] for item in progress.chart.data) == 0
+    assert kind_row("阅读")[0] == "0"
+
+    # Round-trip back to CET6 while staying on ProgressPage -> restores CET6 stats.
+    window.level_combo.setCurrentText("CET6")
+    qtbot.wait(30)
+    assert progress.m_completed.value.text() == "1"
+    assert progress.recent_table.rowCount() == 1
+    assert "（CET6）" in progress.next_hint.text()
+    assert attempts_snapshot() == before_attempts
+
+    # 2) Add distinct CET4 activity (2 assisted readings) and verify CET6 <-> CET4 round-trip on ProgressPage.
+    submit_reading("reading4-walking-thinking", mode="assisted")
+    submit_reading("reading4-walking-thinking", mode="assisted")
+    # Re-open writing draft to verify it stays intact during level switches.
+    window.open_material("writing", "writing-failure-learning", attempt_id=writing_draft_aid, mode="assisted")
+    writing.editor.setPlainText("Unfinished progress-switch writing draft.")
+
+    window.go("progress")
+    qtbot.wait(30)
+    assert window.level == "CET6"
+    assert progress.m_completed.value.text() == "1"
+    assert progress.m_independent.value.text() == "1"
+    assert progress.m_assisted.value.text() == "0"
+    assert progress.recent_table.rowCount() == 1
+    assert "（CET6）" in progress.next_hint.text()
+
+    after_seed_attempts = attempts_snapshot()
+
+    window.level_combo.setCurrentText("CET4")
+    qtbot.wait(30)
+    assert progress.m_completed.value.text() == "2"
+    assert progress.m_independent.value.text() == "0"
+    assert progress.m_assisted.value.text() == "2"
+    assert progress.m_streak.value.text() == "1"
+    assert progress.recent_table.rowCount() == 2
+    assert progress.recent_table.item(0, 1).text() == window.db.get_material("reading4-walking-thinking")["title"]
+    assert "（CET4）" in progress.next_hint.text()
+    assert sum(item["count"] for item in progress.chart.data) == 2
+    assert kind_row("阅读")[0] == "2"
+
+    window.level_combo.setCurrentText("CET6")
+    qtbot.wait(30)
+    assert progress.m_completed.value.text() == "1"
+    assert progress.m_independent.value.text() == "1"
+    assert progress.m_assisted.value.text() == "0"
+    assert progress.recent_table.rowCount() == 1
+    assert progress.recent_table.item(0, 1).text() == "The Quiet Power of Boredom"
+    assert "（CET6）" in progress.next_hint.text()
+    assert sum(item["count"] for item in progress.chart.data) == 1
+
+    # DB history/drafts and active practice draft remain completely untouched.
+    assert attempts_snapshot() == after_seed_attempts
+    assert writing.session is not None and writing.session.attempt_id == writing_draft_aid
+    assert writing.editor.toPlainText() == "Unfinished progress-switch writing draft."
+    window.close()
