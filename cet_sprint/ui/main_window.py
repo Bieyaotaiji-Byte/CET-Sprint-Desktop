@@ -224,6 +224,8 @@ class MainWindow(QWidget):
         self.pages["today"].refresh()
         if self.stack.currentWidget() is self.pages["practice"]:
             self.pages["practice"].refresh()
+        elif self.stack.currentWidget() is self.pages["review"]:
+            self.pages["review"].refresh_vocab()
 
     def set_exam_date(self, value: str) -> None:
         self.exam_date = value

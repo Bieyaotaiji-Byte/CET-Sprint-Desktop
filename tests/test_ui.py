@@ -2526,3 +2526,116 @@ def test_review_listening_wrong_question_anchors_target_without_autoplay_or_seek
     assert panel._review_focus_ordinal is None
     assert panel.session.position_ms == 12000
     window.close()
+
+
+def test_review_level_switch_refreshes_vocab_only_preserving_tab_wrongs_and_drafts(qtbot, tmp_path):
+    """Switching exam level on ReviewPage immediately aligns due-vocab stats without touching tabs, wrongs, or drafts."""
+    from PySide6.QtWidgets import QFrame, QLabel
+
+    window = MainWindow(tmp_path)
+    qtbot.addWidget(window)
+    window.show()
+    qtbot.wait(100)
+
+    # Seed 1 extra original CET6 card (5 total) and rate 1 CET4 card "again" so both levels have distinct stats.
+    window.db.ingest_cards(
+        "level\tword\tipa\tgloss_line\tsource\tpdf_page\n"
+        "CET6\tcalibrate\t/ˈkælɪbreɪt/\t校准；微调标准\t自编示范\t\n"
+    )
+    cet4_card = window.db.cards("CET4", now=10**10)[0]
+    window.db.rate_card(cet4_card["id"], "again")
+
+    cet6_stats = window.db.vocabulary_stats("CET6")
+    cet4_stats = window.db.vocabulary_stats("CET4")
+    assert cet6_stats["total"] == 5 and cet6_stats["due"] == 5 and cet6_stats["misses"] == 0
+    assert cet4_stats["total"] == 4 and cet4_stats["due"] == 3 and cet4_stats["misses"] == 1
+
+    # Seed completed wrong answers across BOTH CET6 and CET4 reading materials.
+    practice = window.pages["practice"]
+    reading = practice.panels["reading"]
+    for mid in ("reading-quiet-boredom", "reading4-walking-thinking"):
+        window.open_material("reading", mid, mode="assisted")
+        for idx, question in enumerate(reading.material["questions"]):
+            correct = int(question["correct"])
+            choice = (correct + 1) % len(question["choices"]) if idx == 0 else correct
+            reading.session.select(idx, choice)
+        reading.session.save()
+        reading._submit()
+
+    # Keep active in-progress practice sessions/drafts (reading answer + writing draft text).
+    window.open_material("reading", "reading-quiet-boredom", mode="assisted")
+    reading_draft_aid = reading.session.attempt_id
+    reading.session.select(0, 1)
+    reading._save_progress()
+
+    window.open_material("writing", "writing-failure-learning", mode="assisted")
+    writing = practice.panels["writing"]
+    writing_draft_aid = writing.session.attempt_id
+    writing.editor.setPlainText("Unsaved review-switch writing draft.")
+
+    def vocab_texts() -> str:
+        return " ".join(lb.text() for lb in window.pages["review"].vocab_tab.findChildren(QLabel))
+
+    def reading_wrong_cards() -> list[QFrame]:
+        return [
+            card for card in window.pages["review"].reading_tab.findChildren(QFrame)
+            if card.objectName() == "card"
+        ]
+
+    # Enter ReviewPage on CET6: shows CET6 stats (5 cards).
+    window.go("review")
+    qtbot.wait(30)
+    review = window.pages["review"]
+    assert window.stack.currentWidget() is review
+    assert review.tabs.currentIndex() == 0
+    t_cet6 = vocab_texts()
+    assert f"到期 {cet6_stats['due']} 张" in t_cet6
+    assert f"错词 {cet6_stats['misses']} 张" in t_cet6
+    assert f"共 {cet6_stats['total']} 张 · 已复习 {cet6_stats['reviews']} 次" in t_cet6
+
+    # Switch level to CET4 while staying on ReviewPage tab 0 -> updates immediately.
+    window.level_combo.setCurrentText("CET4")
+    qtbot.wait(30)
+    assert window.stack.currentWidget() is review
+    assert review.tabs.currentIndex() == 0
+    t_cet4 = vocab_texts()
+    assert f"共 {cet4_stats['total']} 张 · 已复习 {cet4_stats['reviews']} 次" in t_cet4
+    assert f"到期 {cet4_stats['due']} 张" in t_cet4
+    assert f"错词 {cet4_stats['misses']} 张" in t_cet4
+    assert "CET4" in t_cet4 and "CET6" not in t_cet4
+    assert "共 5 张" not in t_cet4
+
+    # Switch to Reading Wrong tab (index 2), then switch level back to CET6:
+    # selected tab and all-level wrong-answer cards stay intact without rebuild, while vocab tab aligns to CET6.
+    review.tabs.setCurrentIndex(2)
+    qtbot.wait(20)
+    before_wrong_cards = reading_wrong_cards()
+    assert len(before_wrong_cards) == 2
+    before_wrong_text = " ".join(lb.text() for c in before_wrong_cards for lb in c.findChildren(QLabel))
+    assert "CET6" in before_wrong_text and "CET4" in before_wrong_text
+
+    window.level_combo.setCurrentText("CET6")
+    qtbot.wait(30)
+    assert review.tabs.currentIndex() == 2
+    after_wrong_cards = reading_wrong_cards()
+    assert after_wrong_cards == before_wrong_cards
+    t_back_cet6 = vocab_texts()
+    assert "CET6" in t_back_cet6 and "CET4" not in t_back_cet6
+    assert f"到期 {cet6_stats['due']} 张" in t_back_cet6
+    assert f"错词 {cet6_stats['misses']} 张" in t_back_cet6
+    assert f"共 {cet6_stats['total']} 张 · 已复习 {cet6_stats['reviews']} 次" in t_back_cet6
+
+    # Switch back to CET4 once more from tab 0 to verify round-trip stability.
+    review.tabs.setCurrentIndex(0)
+    window.level_combo.setCurrentText("CET4")
+    qtbot.wait(30)
+    t_roundtrip_cet4 = vocab_texts()
+    assert "CET4" in t_roundtrip_cet4 and "CET6" not in t_roundtrip_cet4
+    assert f"共 {cet4_stats['total']} 张 · 已复习 {cet4_stats['reviews']} 次" in t_roundtrip_cet4
+
+    # Active practice drafts and answering state remain untouched.
+    assert reading.session is not None and reading.session.attempt_id == reading_draft_aid
+    assert reading.session.answers == {0: 1}
+    assert writing.session is not None and writing.session.attempt_id == writing_draft_aid
+    assert writing.editor.toPlainText() == "Unsaved review-switch writing draft."
+    window.close()

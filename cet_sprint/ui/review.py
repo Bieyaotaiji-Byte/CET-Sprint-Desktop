@@ -35,6 +35,21 @@ class ReviewPage(QWidget):
         self.layout.addWidget(self.tabs, 1)
         self.vocab_tab = QWidget()
         self.vocab_layout = QVBoxLayout(self.vocab_tab)
+        self.vocab_card = Card()
+        vocab_row = QHBoxLayout()
+        self.vocab_level = pill("", "soft")
+        self.vocab_due = label("", "pageTitle")
+        self.vocab_misses = pill("", "warn")
+        self.vocab_totals = label("", "muted", wrap=False)
+        vocab_row.addWidget(self.vocab_level)
+        vocab_row.addWidget(self.vocab_due)
+        vocab_row.addWidget(self.vocab_misses)
+        vocab_row.addStretch(1)
+        vocab_row.addWidget(self.vocab_totals)
+        self.vocab_card.body.addLayout(vocab_row)
+        self.vocab_card.body.addWidget(label("词卡评分是自评；题型掌握仍以独立答题记录为准。", "muted"))
+        self.vocab_layout.addWidget(self.vocab_card)
+        self.vocab_layout.addStretch(1)
         self.listening_tab = QWidget()
         self.listening_layout = QVBoxLayout(self.listening_tab)
         self.reading_tab = QWidget()
@@ -52,7 +67,7 @@ class ReviewPage(QWidget):
             self.tabs.addTab(area, title)
 
     def refresh(self) -> None:
-        self._refresh_vocab()
+        self.refresh_vocab()
         self._refresh_wrong(self.listening_layout, "listening")
         self._refresh_wrong(self.reading_layout, "reading")
 
@@ -62,19 +77,12 @@ class ReviewPage(QWidget):
             if item.widget():
                 item.widget().deleteLater()
 
-    def _refresh_vocab(self) -> None:
-        self._clear(self.vocab_layout)
+    def refresh_vocab(self) -> None:
         stats = self.main.db.vocabulary_stats(self.main.level)
-        card = Card()
-        row = QHBoxLayout()
-        row.addWidget(label(f"到期 {stats['due']} 张", "pageTitle"))
-        row.addWidget(pill(f"错词 {stats['misses']} 张", "warn"))
-        row.addStretch(1)
-        row.addWidget(label(f"共 {stats['total']} 张 · 已复习 {stats['reviews']} 次", "muted", wrap=False))
-        card.body.addLayout(row)
-        card.body.addWidget(label("词卡评分是自评；题型掌握仍以独立答题记录为准。", "muted"))
-        self.vocab_layout.addWidget(card)
-        self.vocab_layout.addStretch(1)
+        self.vocab_level.setText(self.main.level)
+        self.vocab_due.setText(f"到期 {stats['due']} 张")
+        self.vocab_misses.setText(f"错词 {stats['misses']} 张")
+        self.vocab_totals.setText(f"共 {stats['total']} 张 · 已复习 {stats['reviews']} 次")
 
     def _refresh_wrong(self, layout, kind: str) -> None:
         self._clear(layout)
