@@ -1842,3 +1842,66 @@ def test_listening_back_restores_same_material_focus(qtbot, qapp, tmp_path, size
         assert qapp.focusWidget().text() == "导入听力包"
     finally:
         window.close()
+
+
+def test_listening_slider_keyboard_seek_updates_player_and_draft_once(qtbot, tmp_path, monkeypatch):
+    mid = "listening-urban-trees"
+    window = MainWindow(tmp_path)
+    qtbot.addWidget(window)
+    window.show()
+    panel = window.pages["practice"].panels["listening"]
+    try:
+        window.open_material("listening", mid, mode="assisted")
+        qtbot.waitUntil(panel._can_seek_media, timeout=5000)
+        assert panel.session is not None
+        from unittest.mock import Mock
+        mark = Mock(wraps=panel.session.mark_event)
+        monkeypatch.setattr(panel.session, "mark_event", mark)
+        slider = panel.slider
+        slider.setValue(12000)
+        assert panel.player.position() == 0
+        slider.setValue(0)
+
+        end = slider.maximum()
+        for key, ms in ((Qt.Key.Key_Right, 5000), (Qt.Key.Key_PageUp, 20000),
+                        (Qt.Key.Key_Left, 15000), (Qt.Key.Key_PageDown, 0),
+                        (Qt.Key.Key_End, end), (Qt.Key.Key_Home, 0)):
+            mark.reset_mock()
+            qtbot.keyClick(slider, key)
+            qtbot.waitUntil(lambda: panel.player.position() == ms)
+            assert panel.session.position_ms == slider.value() == ms
+            assert [call.args[1]["ms"] for call in mark.call_args_list if call.args[0] == "seek"] == [ms]
+
+        mark.reset_mock()
+        slider.setSliderDown(True)
+        slider.setSliderPosition(25000)
+        slider.setSliderDown(False)
+        qtbot.waitUntil(lambda: panel.player.position() == 25000)
+        assert [call.args[1]["ms"] for call in mark.call_args_list if call.args[0] == "seek"] == [25000]
+
+        qtbot.keyClick(slider, Qt.Key.Key_PageUp)
+        assert panel.session.position_ms == 40000
+        panel.back.click()
+        window.open_material("listening", mid, mode="assisted")
+        qtbot.waitUntil(lambda: panel.player.position() == 40000)
+        assert panel.session.position_ms == panel.slider.value() == 40000
+    finally:
+        window.close()
+
+
+def test_listening_slider_keyboard_cannot_seek_during_strict_practice(qtbot, tmp_path):
+    from PySide6.QtWidgets import QAbstractSlider
+
+    window = MainWindow(tmp_path)
+    qtbot.addWidget(window)
+    window.show()
+    panel = window.pages["practice"].panels["listening"]
+    try:
+        window.open_material("listening", "listening-urban-trees", mode="strict")
+        qtbot.waitUntil(panel._can_seek_media, timeout=5000)
+        assert not panel.slider.isEnabled()
+        qtbot.keyClick(panel.slider, Qt.Key.Key_End)
+        panel.slider.triggerAction(QAbstractSlider.SliderAction.SliderPageStepAdd)
+        assert panel.player.position() == panel.session.position_ms == panel.slider.value() == 0
+    finally:
+        window.close()

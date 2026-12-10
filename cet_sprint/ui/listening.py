@@ -9,6 +9,7 @@ import time
 from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtWidgets import (
+    QAbstractSlider,
     QApplication,
     QButtonGroup,
     QCheckBox,
@@ -347,8 +348,11 @@ class ListeningPanel(QWidget):
         bar.addWidget(self.play_button)
         self.slider = QSlider(Qt.Orientation.Horizontal)
         self.slider.setRange(0, 0)
+        self.slider.setSingleStep(5000)
+        self.slider.setPageStep(15000)
         self.slider.setAccessibleName("音频进度")
         self.slider.sliderMoved.connect(self._seek)
+        self.slider.actionTriggered.connect(self._slider_action)
         bar.addWidget(self.slider, 1)
         self.time_label = label("00:00 / 00:00", "muted", wrap=False)
         self.time_label.setMinimumWidth(105)
@@ -716,6 +720,16 @@ class ListeningPanel(QWidget):
         self._update_time()
         self._update_hints(pos)
         self._update_now(pos)
+
+    def _slider_action(self, action: int) -> None:
+        kind = QAbstractSlider.SliderAction(action)
+        # A drag already goes through sliderMoved; setValue does not emit actionTriggered.
+        if kind in (QAbstractSlider.SliderAction.SliderMove, QAbstractSlider.SliderAction.SliderNoAction):
+            return
+        if (self.mode == "strict" and not self.review_mode) or not self._can_seek_media():
+            self.slider.setSliderPosition(self.slider.value())
+            return
+        self._seek(self.slider.sliderPosition())
 
     def _seek(self, value: int) -> None:
         if self.mode == "strict" and not self.review_mode:
