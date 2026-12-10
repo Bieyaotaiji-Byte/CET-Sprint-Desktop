@@ -342,8 +342,9 @@ class ReadingPanel(QWidget):
         card = Card()
         qrow = QHBoxLayout()
         qrow.addWidget(pill(f"第 {self.current_index + 1} / {len(questions)} 题", "soft"))
-        if selected is not None:
-            qrow.addWidget(pill("已作答", "quiet"))
+        self._answered_badge = pill("已作答", "quiet")
+        qrow.addWidget(self._answered_badge)
+        self._answered_badge.setVisible(selected is not None)
         qrow.addStretch(1)
         type_label = {"careful": "仔细阅读", "matching": "长篇匹配", "cloze": "选词填空"}.get(q.get("type", "careful"), "阅读")
         qrow.addWidget(label(type_label, "muted"))
@@ -393,7 +394,7 @@ class ReadingPanel(QWidget):
         self.session.select(self.current_index, choice)
         self.session.current_index = self.current_index
         self.session.save()
-        self._render_question()
+        self._answered_badge.show()
 
     def _go(self, delta: int) -> None:
         questions = self.material.get("questions", []) if self.material else []

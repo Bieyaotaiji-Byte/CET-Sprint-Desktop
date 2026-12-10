@@ -1724,3 +1724,55 @@ def test_reading_nav_counter_stays_single_line(qtbot, qapp, tmp_path):
         qapp.setStyleSheet(prior_style)
         qapp.setPalette(prior_palette)
         qapp.setFont(prior_font)
+
+
+def test_reading_keyboard_selection_keeps_radio_focus(qtbot, qapp, tmp_path):
+    from PySide6.QtCore import QEvent
+    from PySide6.QtWidgets import QLabel
+
+    window = MainWindow(tmp_path)
+    qtbot.addWidget(window)
+    panel = window.pages["practice"].panels["reading"]
+
+    def answered_badge_visible():
+        return any(w.text() == "已作答" and w.isVisible() for w in panel.qbody.findChildren(QLabel))
+
+    def key(widget, key):
+        qtbot.keyClick(widget, key)
+        qapp.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        qapp.processEvents()
+
+    try:
+        window.resize(1180, 820)
+        window.show()
+        window.activateWindow()
+        qtbot.waitUntil(window.isActiveWindow)
+        window.open_material("reading", "reading-quiet-boredom", mode="strict")
+        radio_a, radio_b = panel._buttons[:2]
+        radio_a.setFocus()
+        assert qapp.focusWidget() is radio_a
+        assert not answered_badge_visible()
+
+        key(radio_a, Qt.Key.Key_Space)
+        assert panel.session.answers[0] == 0
+        assert qapp.focusWidget() is panel._buttons[0]
+        assert qapp.focusWidget() is radio_a
+        assert answered_badge_visible()
+
+        key(radio_a, Qt.Key.Key_Down)
+        assert qapp.focusWidget() is radio_b
+        assert radio_b.isChecked() and panel.session.answers[0] == 1
+        key(radio_b, Qt.Key.Key_Up)
+        assert qapp.focusWidget() is radio_a
+        assert radio_a.isChecked() and panel.session.answers[0] == 0
+
+        panel.next.setFocus()
+        key(panel.next, Qt.Key.Key_Space)
+        assert panel.counter.text() == "2 / 5"
+        assert not answered_badge_visible()
+        panel.prev.setFocus()
+        key(panel.prev, Qt.Key.Key_Space)
+        assert panel.counter.text() == "1 / 5"
+        assert panel._buttons[0].isChecked() and answered_badge_visible()
+    finally:
+        window.close()
