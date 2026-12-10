@@ -37,15 +37,23 @@ class PracticePage(QWidget):
         if kind in self.panels:
             self.tabs.setCurrentWidget(self.panels[kind])
 
-    def open_material(self, kind: str, material_id: str, attempt_id: str | None = None, review: bool = False, mode: str = "assisted") -> None:
+    def open_material(
+        self,
+        kind: str,
+        material_id: str,
+        attempt_id: str | None = None,
+        review: bool = False,
+        mode: str = "assisted",
+        question_index: int | None = None,
+    ) -> None:
         self.open_kind(kind)
         panel = self.panels.get(kind)
         if panel is None:
             return
         if kind == "listening":
-            panel.open(material_id, attempt_id=attempt_id, review=review, mode=mode)
+            panel.open(material_id, attempt_id=attempt_id, review=review, mode=mode, question_index=question_index)
         elif kind == "reading":
-            panel.open(material_id, attempt_id=attempt_id, review=review, mode=mode)
+            panel.open(material_id, attempt_id=attempt_id, review=review, mode=mode, question_index=question_index)
         elif kind == "writing":
             panel.open(material_id, attempt_id=attempt_id, review=review, mode=mode)
         elif kind == "translation":

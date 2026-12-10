@@ -105,8 +105,8 @@ class ReviewPage(QWidget):
             line.addLayout(text, 1)
             action = button("回看这道题", "secondary")
             action.clicked.connect(
-                lambda _=False, k=kind, aid=row["attempt_id"]: self.main.open_material(
-                    k, self._material_id(aid), review=True, attempt_id=aid
+                lambda _=False, k=kind, aid=row["attempt_id"], qidx=int(row["ordinal"]): self.main.open_material(
+                    k, self._material_id(aid), review=True, attempt_id=aid, question_index=qidx
                 )
             )
             line.addWidget(action)

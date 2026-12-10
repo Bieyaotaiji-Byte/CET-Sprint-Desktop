@@ -2307,3 +2307,222 @@ def test_today_plan_row_fits_narrow_viewport_with_large_font(qtbot, tmp_path):
         window.close()
         apply_theme(app, 1.0)
         qtbot.wait(20)
+
+
+def test_review_reading_wrong_question_opens_clicked_ordinal_without_polluting_state(qtbot, tmp_path):
+    """Review -> reading wrong question lands on the clicked ordinal without polluting drafts or normal reading."""
+    from PySide6.QtWidgets import QFrame, QLabel, QPushButton
+
+    window = MainWindow(tmp_path)
+    qtbot.addWidget(window)
+    window.resize(1040, 720)
+    window.show()
+    practice = window.pages["practice"]
+    panel = practice.panels["reading"]
+
+    def submit_missing(mid: str, miss_index: int) -> tuple[str, int, dict]:
+        window.open_material("reading", mid, mode="assisted")
+        aid = panel.session.attempt_id
+        missed_choice = 0
+        missed_question = None
+        for idx, question in enumerate(panel.material["questions"]):
+            correct = int(question["correct"])
+            if idx == miss_index:
+                choice = (correct + 1) % len(question["choices"])
+                missed_choice = choice
+                missed_question = question
+            else:
+                choice = correct
+            panel.session.select(idx, choice)
+        panel.session.save()
+        panel._submit()
+        return aid, missed_choice, missed_question
+
+    # Attempt 1 on reading-quiet-boredom: only miss Q2 (ordinal=1)
+    aid_boredom_q2, wrong_q2, q2_meta = submit_missing("reading-quiet-boredom", 1)
+    # Attempt 2 on reading4-walking-thinking: only miss Q3 (ordinal=2)
+    aid_lib_q3, wrong_q3, q3_lib_meta = submit_missing("reading4-walking-thinking", 2)
+    # Attempt 3 on reading-quiet-boredom: only miss Q3 (ordinal=2)
+    aid_boredom_q3, wrong_q3_b, q3_boredom_meta = submit_missing("reading-quiet-boredom", 2)
+
+    # Create an unfinished draft on reading-quiet-boredom at Q1 (current_index=0)
+    window.open_material("reading", "reading-quiet-boredom", mode="assisted")
+    draft_aid = panel.session.attempt_id
+    assert draft_aid not in {aid_boredom_q2, aid_boredom_q3}
+    draft_q1_choice = int(panel.material["questions"][0]["correct"])
+    panel._buttons[draft_q1_choice].click()
+    panel._save_progress()
+    assert panel.current_index == 0
+    assert window.db.reading_progress("reading-quiet-boredom")["last_question"] == 0
+
+    def click_wrong_card(title: str, ordinal: int):
+        window.go("review")
+        review = window.pages["review"]
+        review.tabs.setCurrentIndex(2)
+        qtbot.wait(30)
+        cards = [
+            card for card in review.reading_tab.findChildren(QFrame)
+            if card.objectName() == "card"
+            and any(lb.text() == title for lb in card.findChildren(QLabel))
+            and any(lb.text() == f"第 {ordinal + 1} 题" for lb in card.findChildren(QLabel))
+        ]
+        assert len(cards) == 1
+        action = next(b for b in cards[0].findChildren(QPushButton) if b.text() == "回看这道题")
+        action.click()
+        qtbot.wait(30)
+
+    boredom_title = window.db.get_material("reading-quiet-boredom")["title"]
+    lib_title = window.db.get_material("reading4-walking-thinking")["title"]
+
+    # 1. Click Q2 of reading-quiet-boredom -> lands on index 1 with original answer & explanation
+    click_wrong_card(boredom_title, 1)
+    assert window.stack.currentWidget() is practice
+    assert practice.tabs.currentWidget() is panel
+    assert panel.review_mode is True
+    assert panel.material["id"] == "reading-quiet-boredom"
+    assert panel.result["id"] == aid_boredom_q2
+    assert panel.current_index == 1
+    assert panel.counter.text() == f"2 / {len(panel.material['questions'])}"
+    assert panel._group.checkedId() == wrong_q2
+    q_texts = [lb.text() for lb in panel.qbody.findChildren(QLabel)]
+    assert any(q2_meta["prompt"] in t for t in q_texts)
+    assert any((q2_meta.get("explanation") or "") in t for t in q_texts)
+    assert any("答错" == t for t in q_texts)
+
+    # 2. Click Q3 of reading4-walking-thinking (different material & ordinal)
+    click_wrong_card(lib_title, 2)
+    assert panel.review_mode is True
+    assert panel.material["id"] == "reading4-walking-thinking"
+    assert panel.result["id"] == aid_lib_q3
+    assert panel.current_index == 2
+    assert panel.counter.text() == f"3 / {len(panel.material['questions'])}"
+    assert panel._group.checkedId() == wrong_q3
+    lib_texts = [lb.text() for lb in panel.qbody.findChildren(QLabel)]
+    assert any(q3_lib_meta["prompt"] in t for t in lib_texts)
+
+    # 3. Click Q3 of reading-quiet-boredom (same material, different attempt & ordinal)
+    click_wrong_card(boredom_title, 2)
+    assert panel.review_mode is True
+    assert panel.material["id"] == "reading-quiet-boredom"
+    assert panel.result["id"] == aid_boredom_q3
+    assert panel.current_index == 2
+    assert panel._group.checkedId() == wrong_q3_b
+    b3_texts = [lb.text() for lb in panel.qbody.findChildren(QLabel)]
+    assert any(q3_boredom_meta["prompt"] in t for t in b3_texts)
+
+    # 4. Closing / saving progress during review does NOT pollute reading_progress or unfinished draft
+    panel._save_progress()
+    assert window.db.reading_progress("reading-quiet-boredom")["last_question"] == 0
+
+    # Normal review without question_index starts at Q1 (not stuck on Q3)
+    window.open_material("reading", "reading-quiet-boredom", attempt_id=aid_boredom_q2, review=True)
+    assert panel.review_mode is True
+    assert panel.result["id"] == aid_boredom_q2
+    assert panel.current_index == 0
+
+    # Resuming unfinished draft preserves its own current_index=0 and saved answer
+    window.open_material("reading", "reading-quiet-boredom", attempt_id=draft_aid)
+    assert panel.review_mode is False
+    assert panel.session is not None and panel.session.attempt_id == draft_aid
+    assert panel.current_index == 0
+    assert panel.session.answers == {0: draft_q1_choice}
+
+    # Normal reading on reading4-walking-thinking still persists navigation progress
+    window.open_material("reading", "reading4-walking-thinking", mode="assisted")
+    assert panel.review_mode is False
+    assert panel.current_index == 0
+    panel._go(1)
+    assert panel.current_index == 1
+    assert window.db.reading_progress("reading4-walking-thinking")["last_question"] == 1
+    window.open_material("reading", "reading4-walking-thinking", mode="assisted")
+    assert panel.current_index == 1
+    window.close()
+
+
+def test_review_listening_wrong_question_anchors_target_without_autoplay_or_seek(qtbot, tmp_path):
+    """Review -> listening wrong question locates the target question block & review anchor without autoplay/seek."""
+    from PySide6.QtWidgets import QFrame, QLabel, QPushButton
+
+    window = MainWindow(tmp_path)
+    qtbot.addWidget(window)
+    window.resize(960, 520)
+    window.show()
+    practice = window.pages["practice"]
+    panel = practice.panels["listening"]
+
+    def submit_listening_missing(mid: str, miss_index: int) -> str:
+        window.open_material("listening", mid, mode="assisted")
+        aid = panel.session.attempt_id
+        for idx, question in enumerate(panel.material["questions"]):
+            correct = int(question["correct"])
+            choice = (correct + 1) % len(question["choices"]) if idx == miss_index else correct
+            panel.blocks[idx].group.button(choice).click()
+        panel._submit()
+        return aid
+
+    aid_q4 = submit_listening_missing("listening-urban-trees", 3)
+    aid_q3 = submit_listening_missing("listening-urban-trees", 2)
+
+    # Create an unfinished draft with saved position to ensure review does not pollute it
+    window.open_material("listening", "listening-urban-trees", mode="assisted")
+    draft_aid = panel.session.attempt_id
+    qtbot.waitUntil(panel._can_seek_media, timeout=5000)
+    panel._seek(12000)
+
+    trees_title = window.db.get_material("listening-urban-trees")["title"]
+
+    def click_listening_wrong(ordinal: int):
+        window.go("review")
+        review = window.pages["review"]
+        review.tabs.setCurrentIndex(1)
+        qtbot.wait(30)
+        cards = [
+            card for card in review.listening_tab.findChildren(QFrame)
+            if card.objectName() == "card"
+            and any(lb.text() == trees_title for lb in card.findChildren(QLabel))
+            and any(lb.text() == f"第 {ordinal + 1} 题" for lb in card.findChildren(QLabel))
+        ]
+        assert len(cards) == 1
+        action = next(b for b in cards[0].findChildren(QPushButton) if b.text() == "回看这道题")
+        action.click()
+        qtbot.wait(60)
+
+    # 1. Click Q4 (ordinal=3) -> anchors to question-3, scrolls left question block into view, no autoplay/seek
+    click_listening_wrong(3)
+    assert window.stack.currentWidget() is practice
+    assert practice.tabs.currentWidget() is panel
+    assert panel.review_mode is True
+    assert panel.result["id"] == aid_q4
+    assert panel._review_focus_ordinal == 3
+    assert 'name="question-3"' in panel.review.toHtml() or "name='question-3'" in panel.review.toHtml()
+    assert not panel.player.isPlaying()
+    assert panel._effective_position() == 0
+    assert panel.player.position() == 0
+    if panel.qscroll.verticalScrollBar().maximum() > 0:
+        assert panel.qscroll.verticalScrollBar().value() > 0
+    if panel.review.verticalScrollBar().maximum() > 0:
+        assert panel.review.verticalScrollBar().value() > 0
+
+    # 2. Click Q3 (ordinal=2) -> switches to attempt aid_q3 and anchors to question-2
+    click_listening_wrong(2)
+    assert panel.review_mode is True
+    assert panel.result["id"] == aid_q3
+    assert panel._review_focus_ordinal == 2
+    assert not panel.player.isPlaying()
+    assert panel._effective_position() == 0
+
+    # 3. Normal review without question_index clears focus ordinal & resets scroll to top
+    window.open_material("listening", "listening-urban-trees", attempt_id=aid_q4, review=True)
+    qtbot.wait(30)
+    assert panel.review_mode is True
+    assert panel._review_focus_ordinal is None
+    assert panel.review.verticalScrollBar().value() == 0
+
+    # 4. Resuming unfinished draft keeps its saved position_ms=12000 and clears review focus
+    window.open_material("listening", "listening-urban-trees", attempt_id=draft_aid, mode="assisted")
+    qtbot.wait(30)
+    assert panel.review_mode is False
+    assert panel.session is not None and panel.session.attempt_id == draft_aid
+    assert panel._review_focus_ordinal is None
+    assert panel.session.position_ms == 12000
+    window.close()

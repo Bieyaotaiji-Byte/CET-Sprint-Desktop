@@ -196,7 +196,14 @@ class ReadingPanel(QWidget):
         return nav
 
     # ------------------------------------------------------------------- open
-    def open(self, material_id: str, attempt_id: str | None = None, review: bool = False, mode: str = "assisted") -> None:
+    def open(
+        self,
+        material_id: str,
+        attempt_id: str | None = None,
+        review: bool = False,
+        mode: str = "assisted",
+        question_index: int | None = None,
+    ) -> None:
         try:
             self.material = material_from_db(self.main.db, material_id)
         except KeyError:
@@ -208,16 +215,26 @@ class ReadingPanel(QWidget):
         self.result = None
         self._highlight = ""
         self.return_button.hide()
+        questions = self.material.get("questions", [])
         if review:
             self.session = None
             row = self.main.db.get_attempt(attempt_id) if attempt_id else self.main.db.latest_completed_attempt(material_id)
             self.result = row
+            if question_index is not None and questions:
+                self.current_index = max(0, min(int(question_index), len(questions) - 1))
+            else:
+                self.current_index = 0
         else:
             self.session = PracticeSession(self.main.db, self.material, mode=mode, resume=True, attempt_id=attempt_id)
             if self.session.already_completed:
                 self.review_mode = True
                 self.result = self.main.db.get_attempt(self.session.attempt_id)
-            self.current_index = self.session.current_index
+                if question_index is not None and questions:
+                    self.current_index = max(0, min(int(question_index), len(questions) - 1))
+                else:
+                    self.current_index = self.session.current_index
+            else:
+                self.current_index = self.session.current_index
         self.mode_badge.setText("查看上次" if review else ("独立作答" if (self.session and self.session.mode == "strict") else "助学模式"))
         self._render_passage()
         self._render_question()
@@ -233,6 +250,7 @@ class ReadingPanel(QWidget):
         self.title.setText("")
         self.result = None
         self.review_mode = False
+        self.current_index = 0
         self.stack.setCurrentWidget(self.list_page)
 
     def _close(self) -> None:
@@ -474,14 +492,19 @@ class ReadingPanel(QWidget):
     def _save_progress(self) -> None:
         if not self.material:
             return
-        if self.session is not None:
+        if self.session is not None and not self.review_mode:
             self.session.current_index = self.current_index
             self.session.save()
         sizes = self.splitter.sizes()
         single = 1 if self._single_pref else 0
+        last_question = (
+            self.main.db.reading_progress(self.material["id"]).get("last_question", 0)
+            if self.review_mode
+            else self.current_index
+        )
         self.main.db.save_reading_progress(
             self.material["id"],
-            self.current_index,
+            last_question,
             sizes[0] if sizes else 550,
             self.passage.verticalScrollBar().value(),
             single,

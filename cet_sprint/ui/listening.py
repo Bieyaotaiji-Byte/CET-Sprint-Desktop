@@ -173,6 +173,7 @@ class ListeningPanel(QWidget):
         self.output: QAudioOutput | None = None
         self._duration = 0
         self._review_rendered_duration: int | None = None
+        self._review_focus_ordinal: int | None = None
         self._expected_source = QUrl()
         self._pending_position = 0
         self._restore_target: int | None = None
@@ -200,6 +201,9 @@ class ListeningPanel(QWidget):
         self._save_timer = QTimer(self)
         self._save_timer.setInterval(3000)
         self._save_timer.timeout.connect(self._save)
+        self._review_focus_timer = QTimer(self)
+        self._review_focus_timer.setSingleShot(True)
+        self._review_focus_timer.timeout.connect(self._scroll_to_review_question)
 
     def _ensure_player(self) -> None:
         """Create the media stack only when a listening pack is opened.
@@ -386,15 +390,15 @@ class ListeningPanel(QWidget):
         self.session_layout.addWidget(player_card)
 
         self.splitter = QSplitter(Qt.Orientation.Horizontal)
-        questions = QScrollArea()
-        questions.setWidgetResizable(True)
-        questions.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.qscroll = QScrollArea()
+        self.qscroll.setWidgetResizable(True)
+        self.qscroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.qbody = QWidget()
         self.qlayout = QVBoxLayout(self.qbody)
         self.qlayout.setContentsMargins(0, 0, 6, 0)
         self.qlayout.setSpacing(8)
-        questions.setWidget(self.qbody)
-        self.splitter.addWidget(questions)
+        self.qscroll.setWidget(self.qbody)
+        self.splitter.addWidget(self.qscroll)
         self.review = QTextBrowser()
         self.review.setOpenLinks(False)
         self.review.anchorClicked.connect(self._anchor)
@@ -411,13 +415,22 @@ class ListeningPanel(QWidget):
         self.session_layout.addLayout(bottom)
 
     # ------------------------------------------------------------------- open
-    def open(self, material_id: str, attempt_id: str | None = None, review: bool = False, mode: str = "assisted") -> None:
+    def open(
+        self,
+        material_id: str,
+        attempt_id: str | None = None,
+        review: bool = False,
+        mode: str = "assisted",
+        question_index: int | None = None,
+    ) -> None:
         if self.session is not None and not self.review_mode and not self.audio_error:
             self._save()
         try:
             self.material = material_from_db(self.main.db, material_id)
         except KeyError:
             return
+        self._review_focus_timer.stop()
+        self._review_focus_ordinal = None
         self.mode = mode
         self.review_mode = review
         self.result = None
@@ -435,6 +448,11 @@ class ListeningPanel(QWidget):
                 self.review_mode = True
                 self.result = self.main.db.get_attempt(self.session.attempt_id)
             self.mode = self.session.mode
+        if self.review_mode and question_index is not None:
+            valid_ordinals = [int(q.get("ordinal", i)) for i, q in enumerate(self.material.get("questions", []))]
+            target = int(question_index)
+            if target in valid_ordinals:
+                self._review_focus_ordinal = target
         self._configure_mode()
         self._build_questions()
         self._load_media()
@@ -442,6 +460,8 @@ class ListeningPanel(QWidget):
         self._save_timer.start()
         if self.review_mode:
             self._show_review_panel()
+            if self._review_focus_ordinal is not None:
+                self._review_focus_timer.start(0)
         else:
             self.review.setHtml(self._placeholder_html())
 
@@ -977,8 +997,15 @@ class ListeningPanel(QWidget):
             correct = choice == question["correct"]
             mark = "答对" if correct else ("未作答" if choice is None else "答错")
             color = "#1D5B49" if correct else "#A33B32"
+            focused = self._review_focus_ordinal == index
+            box_style = (
+                "margin-top:12px;background:#FFF0C2;border-left:4px solid #C99A2E;padding:6px 8px;"
+                if focused
+                else "margin-top:12px;"
+            )
             parts.append(
-                f"<div style='margin-top:12px;'><b style='color:{color};'>第 {index + 1} 题 · {mark}</b>"
+                f"<div style='{box_style}'><a name='question-{index}' style='text-decoration:none;'>"
+                f"<b style='color:{color};'>第 {index + 1} 题 · {mark}</b></a>"
                 f"<div style='color:#5D7167;font-size:12px;'>正确选项 {chr(65 + question['correct'])}</div></div>"
             )
             if question.get("explanation"):
@@ -1027,7 +1054,23 @@ class ListeningPanel(QWidget):
             parts.append("<div style='margin-top:18px;font-size:16px;font-weight:700;'>听力原文</div>")
             parts.append(f"<p style='line-height:1.7;'>{html.escape(self.material['transcript'])}</p>")
         self.review.setHtml("".join(parts))
-        self.review.verticalScrollBar().setValue(0)
+        if self._review_focus_ordinal is not None:
+            self.review.scrollToAnchor(f"question-{self._review_focus_ordinal}")
+        else:
+            self.review.verticalScrollBar().setValue(0)
+
+    def _scroll_to_review_question(self) -> None:
+        if not self.review_mode or self._review_focus_ordinal is None:
+            return
+        target = next(
+            (b for b in self.blocks if int(b.question.get("ordinal", b.index)) == self._review_focus_ordinal),
+            None,
+        )
+        if target is not None:
+            self.qlayout.activate()
+            self.qbody.adjustSize()
+            self.qscroll.ensureWidgetVisible(target, 24, 24)
+        self.review.scrollToAnchor(f"question-{self._review_focus_ordinal}")
 
     def _anchor(self, url: QUrl) -> None:
         text = url.toString()
@@ -1071,7 +1114,9 @@ class ListeningPanel(QWidget):
 
     def reset_session(self) -> None:
         self._save_timer.stop()
+        self._review_focus_timer.stop()
         self._review_rendered_duration = None
+        self._review_focus_ordinal = None
         self._expected_source = QUrl()
         self._cancel_pending_restore()
         self._last_position = 0

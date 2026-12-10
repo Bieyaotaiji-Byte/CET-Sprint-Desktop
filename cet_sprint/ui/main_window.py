@@ -174,9 +174,24 @@ class MainWindow(QWidget):
         self.go("practice")
         self.pages["practice"].open_kind(kind)
 
-    def open_material(self, kind: str, material_id: str, attempt_id: str | None = None, review: bool = False, mode: str = "assisted") -> None:
+    def open_material(
+        self,
+        kind: str,
+        material_id: str,
+        attempt_id: str | None = None,
+        review: bool = False,
+        mode: str = "assisted",
+        question_index: int | None = None,
+    ) -> None:
         self.go("practice")
-        self.pages["practice"].open_material(kind, material_id, attempt_id=attempt_id, review=review, mode=mode)
+        self.pages["practice"].open_material(
+            kind,
+            material_id,
+            attempt_id=attempt_id,
+            review=review,
+            mode=mode,
+            question_index=question_index,
+        )
 
     def days_to_exam(self) -> int | None:
         try:
