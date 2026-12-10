@@ -1641,3 +1641,37 @@ def test_elided_label_uses_actual_width_and_resolves_font_change(qtbot):
     qtbot.waitUntil(lambda: title.text().endswith("…"))
     assert title.toolTip() == label_text
     assert title.accessibleName() == label_text
+
+
+@pytest.mark.parametrize(("kind", "first", "second"), [
+    ("reading", "reading-quiet-boredom", "reading4-walking-thinking"),
+    ("listening", "listening-part-time-job", "listening-urban-trees"),
+])
+def test_leaving_exercise_clears_hidden_title_until_next_material(qtbot, tmp_path, kind, first, second):
+    window = MainWindow(tmp_path)
+    qtbot.addWidget(window)
+    window.resize(900, 620)
+    window.show()
+    panel = window.pages["practice"].panels[kind]
+    try:
+        window.open_material(kind, first, mode="strict")
+        assert panel.stack.currentWidget() is panel.session_page
+        previous = panel.material["title"]
+        assert panel.title.accessibleName() == previous
+        long_title = previous + " · Long exercise title " * 25
+        panel.title.setText(long_title)
+        qtbot.waitUntil(lambda: panel.title.toolTip() == long_title)
+
+        panel.back.click()
+        assert panel.stack.currentWidget() is panel.list_page
+        assert panel.title.text() == ""
+        assert panel.title.toolTip() == ""
+        assert panel.title.accessibleName() == ""
+
+        window.open_material(kind, second, mode="strict")
+        assert panel.stack.currentWidget() is panel.session_page
+        assert panel.material["title"] != previous
+        assert panel.title.accessibleName() == panel.material["title"]
+        assert panel.title.toolTip() != long_title
+    finally:
+        window.close()

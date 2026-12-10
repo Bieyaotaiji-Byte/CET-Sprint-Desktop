@@ -1057,6 +1057,7 @@ class ListeningPanel(QWidget):
                 self.player.setSource(QUrl())
         self.session = None
         self.material = None
+        self.title.setText("")
         self.result = None
         self.review_mode = False
         self.stack.setCurrentWidget(self.list_page)

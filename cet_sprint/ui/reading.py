@@ -230,6 +230,7 @@ class ReadingPanel(QWidget):
         self._scroll_restore_timer.stop()
         self.session = None
         self.material = None
+        self.title.setText("")
         self.result = None
         self.review_mode = False
         self.stack.setCurrentWidget(self.list_page)
