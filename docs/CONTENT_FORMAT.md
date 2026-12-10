@@ -116,6 +116,7 @@
   "level": "CET6",
   "title": "Learning from Failure",
   "prompt": "Write an essay on …",
+  "starter_sentence": "Curiosity is a lifelong habit.",
   "minutes": 30,
   "min_words": 150,
   "outline": ["开头：…", "主体：…", "结尾：…"],
@@ -124,9 +125,11 @@
 }
 ```
 
+- `starter_sentence` 可选，字符串，最长 600 字符；未配置或留空时与旧版行为完全一致（不从自由 `prompt` 文本自动推断）。
+- 配置 `starter_sentence` 后，写作页会独立展示给定开头句与词数规则，且不自动插入或删改编辑器原文；用户可直接续写，也可从完整给定句起笔。若正文开头与给定句完全匹配（保持大小写与标点一致、允许首尾及内部空白差异、后接空白或结尾），统计词数时仅自动扣减一次；未写完、拼接为更长词、中后段出现或无空白紧黏均不扣减，草稿与提交记录始终保留用户原始输入。
 - `minutes` 为 5–90；`min_words` 为 30–500。
 - `outline` 最多 12 项；`rubric` 为 1–8 项；`sample` 最长 6000 字符。
-- 严格模式会隐藏 `outline` 与 `sample`。
+- 严格模式会隐藏 `outline` 与 `sample`，保留 `starter_sentence` 展示与一致计数。
 
 ## 翻译
 

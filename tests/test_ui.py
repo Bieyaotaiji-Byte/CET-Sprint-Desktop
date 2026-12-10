@@ -2871,3 +2871,149 @@ def test_library_backup_flushes_active_drafts_and_handles_cancel_and_flush_failu
         assert c_row["completed_at"] == completed_before["completed_at"]
 
     window.close()
+
+
+def test_writing_starter_sentence_word_count_rules():
+    from cet_sprint.ui.writing import count_writing_words
+
+    starter = "Curiosity is a lifelong habit."
+    # Without starter_sentence: exact original count.
+    assert count_writing_words("Curiosity is a lifelong habit. I keep learning.", "") == (8, False)
+    # Continuation only.
+    assert count_writing_words("I keep learning.", starter) == (3, False)
+    # Full starter + continuation -> deducted once.
+    assert count_writing_words("Curiosity is a lifelong habit. I keep learning.", starter) == (3, True)
+    # Leading/trailing/internal whitespace differences allowed.
+    assert count_writing_words("  \nCuriosity   is\ta\nlifelong  habit.\nI keep learning.  ", starter) == (3, True)
+    # Starter alone -> 0 words.
+    assert count_writing_words("Curiosity is a lifelong habit.", starter) == (0, True)
+    # Repeated twice -> deducted ONLY once.
+    assert count_writing_words(
+        "Curiosity is a lifelong habit. Curiosity is a lifelong habit. I keep learning.", starter
+    ) == (8, True)
+    # Incomplete starter -> not deducted.
+    assert count_writing_words("Curiosity is a lifelong", starter) == (4, False)
+    assert count_writing_words("Curiosity is a lifelong habit", starter) == (5, False)
+    # Case or punctuation mismatch -> conservative boundary, not deducted.
+    assert count_writing_words("curiosity is a lifelong habit. I keep learning.", starter) == (8, False)
+    assert count_writing_words("Curiosity is a lifelong habit, I keep learning.", starter) == (8, False)
+    # Spliced into a longer word -> not deducted.
+    assert count_writing_words("Curiosity is a lifelong habitual learner.", "Curiosity is a lifelong habit") == (6, False)
+    # Appears only in middle/later text -> not deducted.
+    assert count_writing_words("Indeed, Curiosity is a lifelong habit. I keep learning.", starter) == (9, False)
+    # Glued without whitespace boundary -> not deducted.
+    assert count_writing_words("Curiosity is a lifelong habit.I keep learning.", starter) == (8, False)
+
+
+def test_writing_starter_sentence_ui_modes_reopen_and_prompt_switch(qtbot, tmp_path, monkeypatch):
+    """Starter sentence UI shows rule clearly, counts consistently across modes/reopen, preserves raw input, and clears on switch."""
+    import json
+    from PySide6.QtWidgets import QMessageBox
+    from cet_sprint.content import import_material
+
+    data_dir = tmp_path / "starter_ui_data"
+    window = MainWindow(data_dir)
+    qtbot.addWidget(window)
+    window.resize(1180, 820)
+    window.show()
+    qtbot.wait(100)
+
+    starter = "Curiosity is a lifelong habit."
+    pack_path = tmp_path / "starter-writing.json"
+    pack_path.write_text(
+        json.dumps(
+            {
+                "id": "writing-starter-demo",
+                "level": "CET6",
+                "title": "Curiosity as a Habit",
+                "prompt": "Write a short essay continuing from the given opening sentence.",
+                "starter_sentence": starter,
+                "minutes": 30,
+                "min_words": 120,
+                "outline": ["Explain why curiosity matters."],
+                "rubric": ["任务完成", "组织连贯", "语言准确"],
+                "sample": "Curiosity is a lifelong habit. I keep learning every day.",
+                "source": "Synthetic",
+                "license": "original",
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    import_material(window.db, window.content_dir, pack_path, "writing")
+
+    wp = window.pages["practice"].panels["writing"]
+    window.open_material("writing", "writing-starter-demo", mode="assisted")
+    qtbot.wait(40)
+
+    # Starter box visible in wide window, editor starts empty (no auto-insertion).
+    assert wp.starter_box.isVisible()
+    assert wp.starter_text.text() == starter
+    assert "扣减一次" in wp.starter_rule.text()
+    assert wp.editor.toPlainText() == ""
+    assert wp.words.text() == "0 词"
+    assert wp.starter_box.width() <= wp.width()
+
+    # Continuation only -> 3 words.
+    wp.editor.setPlainText("I keep learning.")
+    assert wp.words.text() == "3 词"
+
+    # Full starter + continuation -> still 3 words, raw editor text completely untouched.
+    raw_input = "Curiosity is a lifelong habit. I keep learning."
+    wp.editor.setPlainText(raw_input)
+    assert wp.words.text() == "3 词"
+    assert wp.editor.toPlainText() == raw_input
+
+    # Narrow window (900x620) keeps starter box visible and within viewport width.
+    window.resize(900, 620)
+    qtbot.wait(40)
+    assert wp.starter_box.isVisible()
+    assert wp.starter_box.width() <= wp.width()
+
+    # Save draft, close and reopen -> raw input & 3-word count preserved.
+    draft_aid = wp.session.attempt_id
+    wp._save()
+    wp._close()
+    window.open_material("writing", "writing-starter-demo", attempt_id=draft_aid, mode="assisted")
+    qtbot.wait(30)
+    assert wp.editor.toPlainText() == raw_input
+    assert wp.words.text() == "3 词"
+    assert json.loads(window.db.get_attempt(draft_aid)["draft_json"])["text"] == raw_input
+
+    # Submit -> review mode keeps exact raw input and 3-word count; reopening review also consistent.
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **kw: QMessageBox.StandardButton.Yes)
+    wp._submit()
+    qtbot.wait(30)
+    assert wp.review_mode is True
+    assert wp.words.text() == "3 词"
+    assert wp.editor.toPlainText() == raw_input
+    assert json.loads(window.db.get_attempt(draft_aid)["draft_json"])["text"] == raw_input
+
+    wp._close()
+    window.open_material("writing", "writing-starter-demo", attempt_id=draft_aid, review=True)
+    qtbot.wait(30)
+    assert wp.review_mode is True
+    assert wp.starter_box.isVisible()
+    assert wp.editor.toPlainText() == raw_input
+    assert wp.words.text() == "3 词"
+
+    # Strict mode: outline/sample hidden, starter sentence still visible, count consistent.
+    wp._close()
+    window.open_material("writing", "writing-starter-demo", mode="strict")
+    qtbot.wait(30)
+    assert wp.mode == "strict"
+    assert not wp.side.isVisible()
+    assert wp.starter_box.isVisible()
+    assert wp.starter_text.text() == starter
+    wp.editor.setPlainText(raw_input)
+    assert wp.words.text() == "3 词"
+
+    # Switch to old prompt WITHOUT starter_sentence -> starter box hidden/cleared, original count (8 words).
+    window.open_material("writing", "writing-failure-learning", mode="assisted")
+    qtbot.wait(30)
+    assert not wp.starter_box.isVisible()
+    assert wp.starter_text.text() == ""
+    assert wp.starter_rule.text() == ""
+    wp.editor.setPlainText(raw_input)
+    assert wp.words.text() == "8 词"
+    window.close()

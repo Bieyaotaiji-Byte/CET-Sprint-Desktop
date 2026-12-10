@@ -23,6 +23,19 @@ from .components import Card, button, clear_layout, empty_state, label, pill, sc
 
 RUBRIC_DIMS = ("任务完成", "组织连贯", "语言准确")
 UNRATED_LABEL = "未评分"
+WORD_RE = re.compile(r"[A-Za-z][A-Za-z'’-]*")
+
+
+def count_writing_words(text: str, starter_sentence: str = "") -> tuple[int, bool]:
+    """Count English words, deducting a single exact leading starter sentence at a whitespace boundary."""
+    starter = starter_sentence.strip()
+    if starter:
+        tokens = starter.split()
+        pattern = r"\A\s*" + r"\s+".join(re.escape(tok) for tok in tokens) + r"(?=\s|\Z)"
+        match = re.match(pattern, text)
+        if match is not None:
+            return len(WORD_RE.findall(text[match.end():])), True
+    return len(WORD_RE.findall(text)), False
 
 
 class WritingPanel(QWidget):
@@ -159,6 +172,21 @@ class WritingPanel(QWidget):
         self.session_layout.addLayout(top)
         self.prompt_card = Card()
         self.session_layout.addWidget(self.prompt_card)
+        self.starter_box = Card()
+        starter_head = QHBoxLayout()
+        starter_title = label("给定开头句", "pageTitle")
+        starter_title.setStyleSheet("font-size:14px;")
+        starter_head.addWidget(starter_title)
+        starter_head.addWidget(pill("不计入词数", "soft"))
+        starter_head.addStretch(1)
+        self.starter_box.body.addLayout(starter_head)
+        self.starter_text = label("")
+        self.starter_text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.starter_box.body.addWidget(self.starter_text)
+        self.starter_rule = label("", "muted")
+        self.starter_box.body.addWidget(self.starter_rule)
+        self.starter_box.hide()
+        self.session_layout.addWidget(self.starter_box)
         body_row = QHBoxLayout()
         body_row.setSpacing(10)
         self.editor = QTextEdit()
@@ -313,6 +341,17 @@ class WritingPanel(QWidget):
         self.prompt_card.body.addWidget(label(self.material["prompt"]))
         info = label(f"建议 {self.material.get('minutes', 30)} 分钟 · 至少 {self.material.get('min_words', 120)} 词", "muted")
         self.prompt_card.body.addWidget(info)
+        starter = str(self.material.get("starter_sentence") or "").strip()
+        if starter:
+            self.starter_text.setText(starter)
+            self.starter_rule.setText(
+                "可直接从续写开始；若正文以完整给定开头句起笔（大小写与标点一致，允许空白差异），统计词数时自动扣减一次，不改动你的原文。"
+            )
+            self.starter_box.show()
+        else:
+            self.starter_text.setText("")
+            self.starter_rule.setText("")
+            self.starter_box.hide()
         self.outline.setText("" if strict_active else self._outline_text())
         self._reset_rubric_controls(self._stored_rubric(self.result) if self.review_mode else None)
         text = self.session.text if self.session else ""
@@ -373,8 +412,10 @@ class WritingPanel(QWidget):
 
     def _update_words(self) -> None:
         text = self.editor.toPlainText()
-        words = len(re.findall(r"[A-Za-z][A-Za-z'’-]*", text))
+        starter = str(self.material.get("starter_sentence") or "") if self.material else ""
+        words, deducted = count_writing_words(text, starter)
         self.words.setText(f"{words} 词")
+        self.words.setToolTip("已自动扣减开头处完整匹配的一次给定句，原文未改动。" if deducted else "")
 
     def _save(self) -> None:
         if self.session is None or self.review_mode:
@@ -466,6 +507,10 @@ class WritingPanel(QWidget):
         self._reset_rubric_controls(None)
         self.save_rubric_button.hide()
         self.sample_card.hide()
+        self.starter_text.setText("")
+        self.starter_rule.setText("")
+        self.starter_box.hide()
+        self.words.setToolTip("")
         self.session = None
         self.material = None
         self.result = None

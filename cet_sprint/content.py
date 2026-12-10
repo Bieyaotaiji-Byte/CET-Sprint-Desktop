@@ -301,7 +301,11 @@ def validate_writing(raw: dict[str, Any], path: Path) -> dict[str, Any]:
     rubric = raw.get("rubric") or ["任务完成", "组织连贯", "语言准确"]
     if not isinstance(rubric, list) or not 1 <= len(rubric) <= 8:
         raise ContentError("rubric 必须是 1–8 项的数组。", "rubric")
-    return {
+    raw_starter = raw.get("starter_sentence")
+    starter_sentence = ""
+    if raw_starter is not None:
+        starter_sentence = _text(raw_starter, "starter_sentence", 600, required=False)
+    out = {
         "schema": 2,
         "id": material_id,
         "kind": "original" if raw.get("kind") == "original" else "imported",
@@ -318,6 +322,9 @@ def validate_writing(raw: dict[str, Any], path: Path) -> dict[str, Any]:
         "license": str(raw.get("license") or "未声明")[:250],
         "path": str(path),
     }
+    if starter_sentence:
+        out["starter_sentence"] = starter_sentence
+    return out
 
 
 def validate_translation(raw: dict[str, Any], path: Path) -> dict[str, Any]:

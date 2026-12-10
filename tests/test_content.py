@@ -195,3 +195,40 @@ def test_listening_interval_bounds_validation_on_2s_synthetic_wav(tmp_path):
         ],
     }
     assert validate_listening(legacy_s1, pack_path)["duration_ms"] == 0
+
+
+def test_writing_optional_starter_sentence_validation_and_roundtrip(db, tmp_path):
+    base = {
+        "id": "writing-starter-synth",
+        "level": "CET6",
+        "title": "Curiosity Habit",
+        "prompt": "Continue the essay based on the given opening sentence.",
+        "minutes": 30,
+        "min_words": 120,
+        "outline": ["Expand the opening idea."],
+        "rubric": ["任务完成", "组织连贯", "语言准确"],
+        "sample": "Curiosity is a lifelong habit. I keep learning.",
+        "source": "Synthetic",
+        "license": "original",
+    }
+    # 1) Backward compatibility: omitted starter_sentence works without error.
+    no_starter_path = tmp_path / "no-starter.json"
+    no_starter_path.write_text(json.dumps(base, ensure_ascii=False), encoding="utf-8")
+    imported_old = import_material(db, tmp_path / "content", no_starter_path, "writing")
+    assert imported_old.get("starter_sentence", "") == ""
+
+    # 2) Valid starter_sentence is preserved through import and DB round-trip.
+    with_starter = dict(base, id="writing-starter-ok", starter_sentence="  Curiosity is a lifelong habit.  ")
+    starter_path = tmp_path / "with-starter.json"
+    starter_path.write_text(json.dumps(with_starter, ensure_ascii=False), encoding="utf-8")
+    imported = import_material(db, tmp_path / "content", starter_path, "writing")
+    assert imported["starter_sentence"] == "Curiosity is a lifelong habit."
+    restored = material_from_db(db, "writing-starter-ok")
+    assert restored["starter_sentence"] == "Curiosity is a lifelong habit."
+
+    # 3) Invalid starter_sentence (non-string or too long) raises ContentError with field='starter_sentence'.
+    for bad_val in (123, ["Curiosity is a lifelong habit."], "x" * 601):
+        bad = dict(base, starter_sentence=bad_val)
+        with pytest.raises(ContentError) as exc:
+            validate_writing(bad, starter_path)
+        assert exc.value.field == "starter_sentence"
