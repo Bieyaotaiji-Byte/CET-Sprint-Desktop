@@ -1905,3 +1905,67 @@ def test_listening_slider_keyboard_cannot_seek_during_strict_practice(qtbot, tmp
         assert panel.player.position() == panel.session.position_ms == panel.slider.value() == 0
     finally:
         window.close()
+
+
+def test_today_repeated_refresh_clears_child_layouts_and_keeps_latest_entries(qtbot, qapp, tmp_path):
+    from PySide6.QtCore import QEvent
+    from PySide6.QtWidgets import QLabel, QPushButton
+    from cet_sprint.ui.today import PlanRow
+
+    window = MainWindow(tmp_path)
+    qtbot.addWidget(window)
+
+    def pump():
+        qapp.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        qapp.processEvents()
+
+    try:
+        window.show()
+        window.open_material("listening", "listening-urban-trees", mode="assisted")
+        listening = window.pages["practice"].panels["listening"]
+        qtbot.waitUntil(listening._can_seek_media, timeout=5000)
+        listening.blocks[0].group.button(0).click()
+        listening._save()
+        draft_aid = listening.session.attempt_id
+        today = window.pages["today"]
+        for width, height in ((1180, 820), (900, 620)):
+            window.resize(width, height)
+            window.go("today")
+            for minutes in (60, 15, 45, 15):
+                window.set_daily_minutes(minutes)
+                window.go("practice")
+                window.go("today")
+                pump()
+            assert window.width() == width and window.height() == height
+            continue_labels = today.continue_card.findChildren(QLabel)
+            continue_titles = [lb for lb in continue_labels if lb.text() == "继续上次"]
+            assert len(continue_titles) == 1 and continue_titles[0].isVisible()
+            continue_buttons = [
+                btn for btn in today.continue_card.findChildren(QPushButton) if btn.text() == "继续这次练习"
+            ]
+            assert len(continue_buttons) == 1 and continue_buttons[0].isVisible()
+            plan_labels = [lb for lb in today.plan_card.findChildren(QLabel) if lb.parent() is today.plan_card]
+            plan_titles = [lb for lb in plan_labels if lb.text() == "今天必做"]
+            assert len(plan_titles) == 1 and plan_titles[0].isVisible()
+            budget_labels = [lb for lb in plan_labels if lb.text().startswith("按 ") and lb.text().endswith("分钟预算生成")]
+            assert [lb.text() for lb in budget_labels] == ["按 15 分钟预算生成"]
+            assert budget_labels[0].isVisible()
+            continue_buttons[0].click()
+            pump()
+            assert listening.material["id"] == "listening-urban-trees"
+            assert listening.session.attempt_id == draft_aid
+            window.go("today")
+            pump()
+            listening_rows = [
+                row for row in today.plan_card.findChildren(PlanRow) if row.item.get("kind") == "listening"
+            ]
+            assert len(listening_rows) == 1
+            row_buttons = listening_rows[0].findChildren(QPushButton)
+            assert len(row_buttons) == 1
+            row_buttons[0].click()
+            pump()
+            assert listening.material["id"] == "listening-urban-trees"
+            assert listening.session.attempt_id == draft_aid
+    finally:
+        window.close()
+        pump()

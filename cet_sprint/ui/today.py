@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QLayout,
     QScrollArea,
     QVBoxLayout,
     QWidget,
@@ -17,6 +18,22 @@ from PySide6.QtWidgets import (
 from ..scheduler import build_plan, day_key
 from ..stats import KIND_LABELS, progress_summary
 from .components import Card, Metric, PageHeader, button, label, pill
+
+
+def _clear_layout(layout: QLayout) -> None:
+    while layout.count():
+        item = layout.takeAt(0)
+        widget = item.widget()
+        if widget is not None:
+            widget.hide()
+            widget.setParent(None)
+            widget.deleteLater()
+        else:
+            child_layout = item.layout()
+            if child_layout is not None:
+                _clear_layout(child_layout)
+                child_layout.setParent(None)
+                child_layout.deleteLater()
 
 
 class PlanRow(QFrame):
@@ -153,10 +170,7 @@ class TodayPage(QWidget):
 
     def _refresh_continue(self) -> None:
         body = self.continue_card.body
-        while body.count():
-            item = body.takeAt(0)
-            if item.widget():
-                item.widget().deleteLater()
+        _clear_layout(body)
         row = QHBoxLayout()
         title = label("继续上次", "pageTitle")
         title.setStyleSheet("font-size:16px;")
@@ -186,10 +200,7 @@ class TodayPage(QWidget):
 
     def _refresh_plan(self, plan: list[dict]) -> None:
         body = self.plan_card.body
-        while body.count():
-            item = body.takeAt(0)
-            if item.widget():
-                item.widget().deleteLater()
+        _clear_layout(body)
         head = QHBoxLayout()
         title = label("今天必做", "pageTitle")
         title.setStyleSheet("font-size:16px;")
