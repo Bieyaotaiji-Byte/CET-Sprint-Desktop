@@ -37,7 +37,7 @@ def _clear_layout(layout: QLayout) -> None:
 
 
 class PlanRow(QFrame):
-    def __init__(self, item: dict, on_start, parent=None):
+    def __init__(self, item: dict, on_start, parent=None, unfinished=None):
         super().__init__(parent)
         self.setObjectName("card")
         row = QHBoxLayout(self)
@@ -59,14 +59,21 @@ class PlanRow(QFrame):
         row.addWidget(pill(f"{item['minutes']} 分钟", "quiet"))
         if item.get("done"):
             row.addWidget(pill("已完成", "soft"))
+        if unfinished is not None:
+            row.addWidget(pill("有草稿", "soft"))
+            action = button("继续草稿", "primary")
+            action.clicked.connect(lambda _=False, it=item, u=unfinished: on_start(it, u))
+            row.addWidget(action)
+        elif item.get("done"):
             action = button("再做一次", "ghost")
-            action.clicked.connect(lambda: on_start(item))
+            action.clicked.connect(lambda _=False, it=item: on_start(it))
             row.addWidget(action)
         else:
             action = button("开始", "primary")
-            action.clicked.connect(lambda: on_start(item))
+            action.clicked.connect(lambda _=False, it=item: on_start(it))
             row.addWidget(action)
         self.item = item
+        self.unfinished = unfinished
 
 
 class TodayPage(QWidget):
@@ -209,14 +216,23 @@ class TodayPage(QWidget):
         head.addWidget(label(f"按 {self.main.daily_minutes} 分钟预算生成", "muted"))
         body.addLayout(head)
         for item in plan:
-            body.addWidget(PlanRow(item, self._start_plan_item))
+            material_id = item.get("material_id") or ""
+            unfinished = self.main.db.unfinished_attempt(material_id) if material_id else None
+            body.addWidget(PlanRow(item, self._start_plan_item, unfinished=unfinished))
         if not plan:
             body.addWidget(label("暂无可用材料，请到资料库导入。", "muted"))
 
-    def _start_plan_item(self, item: dict) -> None:
+    def _start_plan_item(self, item: dict, unfinished=None) -> None:
         if item["kind"] == "vocabulary":
             self.main.open_practice("vocabulary")
         elif item["kind"] == "library":
             self.main.go("library")
+        elif unfinished is not None:
+            self.main.open_material(
+                item["kind"],
+                item["material_id"],
+                attempt_id=unfinished["id"],
+                mode=unfinished["mode"],
+            )
         else:
             self.main.open_material(item["kind"], item["material_id"], mode=item.get("mode", "assisted"))

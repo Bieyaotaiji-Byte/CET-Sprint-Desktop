@@ -2066,3 +2066,168 @@ def test_listening_list_continue_binds_each_row_draft_mode(qtbot, tmp_path, monk
     finally:
         window.close()
         qtbot.wait(20)
+
+
+def test_today_plan_rows_show_continue_draft_and_preserve_strict_attempts(qtbot, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QLabel, QPushButton
+
+    from cet_sprint.ui.today import PlanRow
+
+    for width, height in ((900, 620), (1180, 820)):
+        case_dir = tmp_path / f"w{width}x{height}"
+        case_dir.mkdir()
+        window = MainWindow(case_dir)
+        qtbot.addWidget(window)
+        window.resize(width, height)
+        window.show()
+        qtbot.wait(80)
+        try:
+            window.set_daily_minutes(15)
+            today = window.pages["today"]
+            lp = window.pages["practice"].panels["listening"]
+            wp = window.pages["practice"].panels["writing"]
+            l_mid = window.db.list_materials("listening", "CET6")[0]["id"]
+            w_mid = window.db.list_materials("writing", "CET6")[0]["id"]
+
+            def plan_row_for(kind: str) -> PlanRow:
+                rows = [
+                    r for r in today.plan_card.findChildren(PlanRow)
+                    if r.isVisible() and r.item.get("kind") == kind
+                ]
+                assert len(rows) == 1
+                return rows[0]
+
+            def row_texts(row: PlanRow) -> tuple[list[str], list[str]]:
+                labels = [lb.text() for lb in row.findChildren(QLabel) if lb.isVisible()]
+                buttons = [b.text() for b in row.findChildren(QPushButton) if b.isVisible()]
+                return labels, buttons
+
+            # 1) Fresh state (no drafts, not done): both rows show "开始".
+            window.go("today")
+            qtbot.wait(40)
+            l_labels, l_btns = row_texts(plan_row_for("listening"))
+            w_labels, w_btns = row_texts(plan_row_for("writing"))
+            assert l_btns == ["开始"] and "已完成" not in l_labels and "有草稿" not in l_labels
+            assert w_btns == ["开始"] and "已完成" not in w_labels and "有草稿" not in w_labels
+
+            # 2) Coexisting listening(strict) + writing(strict) drafts: both show "有草稿" + "继续草稿"
+            #    and explicitly pass their own attempt_id and strict mode.
+            l_draft1 = window.db.create_attempt(
+                l_mid, "listening", "strict", "CET6", 4, assistance={"mode": "strict"}
+            )
+            window.db.save_draft(
+                l_draft1,
+                {"answers": {"0": 1}, "position_ms": 3600, "text": "", "current_index": 0},
+                assistance={"mode": "strict"},
+                material_id=l_mid,
+            )
+            w_draft1 = window.db.create_attempt(
+                w_mid, "writing", "strict", "CET6", 0, assistance={"mode": "strict"}
+            )
+            window.db.save_draft(
+                w_draft1,
+                {"answers": {}, "position_ms": 0, "text": "Strict draft one.", "current_index": 0},
+                assistance={"mode": "strict"},
+                material_id=w_mid,
+            )
+
+            window.go("today")
+            qtbot.wait(40)
+            l_row = plan_row_for("listening")
+            w_row = plan_row_for("writing")
+            l_labels, l_btns = row_texts(l_row)
+            w_labels, w_btns = row_texts(w_row)
+            assert "有草稿" in l_labels and "已完成" not in l_labels and l_btns == ["继续草稿"]
+            assert "有草稿" in w_labels and "已完成" not in w_labels and w_btns == ["继续草稿"]
+            assert l_row.width() <= today.scroll.viewport().width()
+            assert w_row.width() <= today.scroll.viewport().width()
+
+            opened_calls: list[tuple[str, str, str | None, str]] = []
+            real_open_material = window.open_material
+
+            def spy_open_material(kind, material_id, attempt_id=None, review=False, mode="assisted"):
+                opened_calls.append((kind, material_id, attempt_id, mode))
+                return real_open_material(kind, material_id, attempt_id=attempt_id, review=review, mode=mode)
+
+            monkeypatch.setattr(window, "open_material", spy_open_material)
+
+            qtbot.mouseClick(l_row.findChildren(QPushButton)[0], Qt.MouseButton.LeftButton)
+            qtbot.wait(50)
+            assert opened_calls[-1] == ("listening", l_mid, l_draft1, "strict")
+            assert lp.session.attempt_id == l_draft1 and lp.mode == "strict"
+            assert lp.session.answers == {0: 1} and lp.session.position_ms == 3600
+
+            window.go("today")
+            qtbot.wait(40)
+            qtbot.mouseClick(plan_row_for("writing").findChildren(QPushButton)[0], Qt.MouseButton.LeftButton)
+            qtbot.wait(50)
+            assert opened_calls[-1] == ("writing", w_mid, w_draft1, "strict")
+            assert wp.session.attempt_id == w_draft1 and wp.mode == "strict"
+            assert wp.editor.toPlainText() == "Strict draft one."
+
+            # 3) Complete both today, with NO remaining draft -> "已完成" + "再做一次", metric 2/2.
+            lp.session.submit()
+            lp._close()
+            wp.session.submit_text()
+            wp._close()
+            qtbot.wait(40)
+
+            window.go("today")
+            qtbot.wait(40)
+            assert today.metric_plan.value.text() == "2/2"
+            l_labels, l_btns = row_texts(plan_row_for("listening"))
+            w_labels, w_btns = row_texts(plan_row_for("writing"))
+            assert "已完成" in l_labels and "有草稿" not in l_labels and l_btns == ["再做一次"]
+            assert "已完成" in w_labels and "有草稿" not in w_labels and w_btns == ["再做一次"]
+
+            # 4) Same day completed + NEW strict drafts -> keep "已完成" & 2/2, add "有草稿" + "继续草稿",
+            #    click opens new strict draft without overwriting completed records.
+            l_draft2 = window.db.create_attempt(
+                l_mid, "listening", "strict", "CET6", 4, assistance={"mode": "strict"}
+            )
+            window.db.save_draft(
+                l_draft2,
+                {"answers": {"0": 2}, "position_ms": 5100, "text": "", "current_index": 0},
+                assistance={"mode": "strict"},
+                material_id=l_mid,
+            )
+            w_draft2 = window.db.create_attempt(
+                w_mid, "writing", "strict", "CET6", 0, assistance={"mode": "strict"}
+            )
+            window.db.save_draft(
+                w_draft2,
+                {"answers": {}, "position_ms": 0, "text": "Second strict draft today.", "current_index": 0},
+                assistance={"mode": "strict"},
+                material_id=w_mid,
+            )
+
+            window.go("today")
+            qtbot.wait(40)
+            assert today.metric_plan.value.text() == "2/2"
+            l_row2 = plan_row_for("listening")
+            w_row2 = plan_row_for("writing")
+            l_labels2, l_btns2 = row_texts(l_row2)
+            w_labels2, w_btns2 = row_texts(w_row2)
+            assert "已完成" in l_labels2 and "有草稿" in l_labels2 and l_btns2 == ["继续草稿"]
+            assert "已完成" in w_labels2 and "有草稿" in w_labels2 and w_btns2 == ["继续草稿"]
+            assert l_row2.width() <= today.scroll.viewport().width()
+            assert w_row2.width() <= today.scroll.viewport().width()
+
+            qtbot.mouseClick(l_row2.findChildren(QPushButton)[0], Qt.MouseButton.LeftButton)
+            qtbot.wait(50)
+            assert opened_calls[-1] == ("listening", l_mid, l_draft2, "strict")
+            assert lp.session.attempt_id == l_draft2 and lp.mode == "strict"
+            assert lp.session.answers == {0: 2} and lp.session.position_ms == 5100
+            assert window.db.latest_completed_attempt(l_mid)["id"] == l_draft1
+
+            window.go("today")
+            qtbot.wait(40)
+            qtbot.mouseClick(plan_row_for("writing").findChildren(QPushButton)[0], Qt.MouseButton.LeftButton)
+            qtbot.wait(50)
+            assert opened_calls[-1] == ("writing", w_mid, w_draft2, "strict")
+            assert wp.session.attempt_id == w_draft2 and wp.mode == "strict"
+            assert wp.editor.toPlainText() == "Second strict draft today."
+            assert window.db.latest_completed_attempt(w_mid)["id"] == w_draft1
+        finally:
+            window.close()
+            qtbot.wait(20)
