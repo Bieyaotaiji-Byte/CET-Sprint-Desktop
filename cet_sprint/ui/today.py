@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
 
 from ..scheduler import build_plan, day_key
 from ..stats import KIND_LABELS, progress_summary
-from .components import Card, Metric, PageHeader, button, label, pill
+from .components import Card, ElidedLabel, Metric, PageHeader, button, label, pill
 
 
 def _clear_layout(layout: QLayout) -> None:
@@ -40,9 +40,12 @@ class PlanRow(QFrame):
     def __init__(self, item: dict, on_start, parent=None, unfinished=None):
         super().__init__(parent)
         self.setObjectName("card")
-        row = QHBoxLayout(self)
-        row.setContentsMargins(14, 10, 14, 10)
-        row.setSpacing(12)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(14, 10, 14, 10)
+        outer.setSpacing(8)
+
+        top = QHBoxLayout()
+        top.setSpacing(10)
         left = QVBoxLayout()
         left.setSpacing(3)
         title_row = QHBoxLayout()
@@ -50,28 +53,36 @@ class PlanRow(QFrame):
         kind = QLabel(KIND_LABELS.get(item["kind"], item.get("kind", "任务")))
         kind.setStyleSheet("font-weight:600; color:#1D5B49;")
         title_row.addWidget(kind)
-        title = label(item["title"])
+        title = ElidedLabel("planTitle")
         title.setStyleSheet("font-weight:600;")
+        title.setText(item["title"])
         title_row.addWidget(title, 1)
         left.addLayout(title_row)
         left.addWidget(label(item.get("reason", ""), "muted"))
-        row.addLayout(left, 1)
-        row.addWidget(pill(f"{item['minutes']} 分钟", "quiet"))
-        if item.get("done"):
-            row.addWidget(pill("已完成", "soft"))
+        top.addLayout(left, 1)
+
         if unfinished is not None:
-            row.addWidget(pill("有草稿", "soft"))
             action = button("继续草稿", "primary")
             action.clicked.connect(lambda _=False, it=item, u=unfinished: on_start(it, u))
-            row.addWidget(action)
         elif item.get("done"):
             action = button("再做一次", "ghost")
             action.clicked.connect(lambda _=False, it=item: on_start(it))
-            row.addWidget(action)
         else:
             action = button("开始", "primary")
             action.clicked.connect(lambda _=False, it=item: on_start(it))
-            row.addWidget(action)
+        top.addWidget(action, 0, Qt.AlignmentFlag.AlignVCenter)
+        outer.addLayout(top)
+
+        badges = QHBoxLayout()
+        badges.setSpacing(6)
+        badges.addWidget(pill(f"{item['minutes']} 分钟", "quiet"))
+        if item.get("done"):
+            badges.addWidget(pill("已完成", "soft"))
+        if unfinished is not None:
+            badges.addWidget(pill("有草稿", "soft"))
+        badges.addStretch(1)
+        outer.addLayout(badges)
+
         self.item = item
         self.unfinished = unfinished
 
@@ -119,8 +130,10 @@ class TodayPage(QWidget):
         header.addWidget(title)
         header.addStretch(1)
         self.quick_card.body.addLayout(header)
-        row = QHBoxLayout()
-        row.setSpacing(9)
+        self._quick_grid = QGridLayout()
+        self._quick_grid.setSpacing(9)
+        self._quick_buttons = []
+        self._quick_columns = 0
         for text, kind in (
             ("词汇复习", "vocabulary"),
             ("听力精练", "listening"),
@@ -130,9 +143,8 @@ class TodayPage(QWidget):
         ):
             action = button(text, "secondary")
             action.clicked.connect(lambda _=False, k=kind: self.main.open_practice(k))
-            row.addWidget(action)
-        row.addStretch(1)
-        self.quick_card.body.addLayout(row)
+            self._quick_buttons.append(action)
+        self.quick_card.body.addLayout(self._quick_grid)
 
     def refresh(self) -> None:
         db = self.main.db
@@ -162,14 +174,21 @@ class TodayPage(QWidget):
             inner.setMinimumHeight(self.layout.sizeHint().height())
 
     def _reflow_metrics(self) -> None:
-        columns = 4 if self.scroll.viewport().width() >= 850 else 2
-        if columns == self._metric_columns:
-            return
-        for widget in self._metric_widgets:
-            self.metrics.removeWidget(widget)
-        for index, widget in enumerate(self._metric_widgets):
-            self.metrics.addWidget(widget, index // columns, index % columns)
-        self._metric_columns = columns
+        vp_width = self.scroll.viewport().width()
+        columns = 4 if vp_width >= 850 else 2
+        if columns != self._metric_columns:
+            for widget in self._metric_widgets:
+                self.metrics.removeWidget(widget)
+            for index, widget in enumerate(self._metric_widgets):
+                self.metrics.addWidget(widget, index // columns, index % columns)
+            self._metric_columns = columns
+        quick_columns = 5 if vp_width >= 760 else 3
+        if quick_columns != self._quick_columns:
+            for widget in self._quick_buttons:
+                self._quick_grid.removeWidget(widget)
+            for index, widget in enumerate(self._quick_buttons):
+                self._quick_grid.addWidget(widget, index // quick_columns, index % quick_columns)
+            self._quick_columns = quick_columns
 
     def resizeEvent(self, event) -> None:  # noqa: N802 - Qt override
         super().resizeEvent(event)

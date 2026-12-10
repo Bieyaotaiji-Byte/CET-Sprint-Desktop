@@ -2231,3 +2231,79 @@ def test_today_plan_rows_show_continue_draft_and_preserve_strict_attempts(qtbot,
         finally:
             window.close()
             qtbot.wait(20)
+
+
+def test_today_plan_row_fits_narrow_viewport_with_large_font(qtbot, tmp_path):
+    from PySide6.QtWidgets import QApplication, QLabel, QPushButton
+
+    from cet_sprint.ui.today import PlanRow
+
+    app = QApplication.instance()
+    apply_theme(app, 1.25)
+    window = MainWindow(tmp_path)
+    qtbot.addWidget(window)
+    try:
+        window.set_font_scale(1.25)
+        window.set_daily_minutes(15)
+        l_mid = window.db.list_materials("listening", "CET6")[0]["id"]
+        long_title = (
+            "Why Modern Metropolitan Cities Need More Urban Trees and Green Corridors for Climate Resilience"
+        )
+        window.db.conn.execute("UPDATE materials SET title=? WHERE id=?", (long_title, l_mid))
+        window.db.conn.commit()
+
+        # Same day completed + new strict draft -> shows minutes + "已完成" + "有草稿" + "继续草稿".
+        completed_aid = window.db.create_attempt(
+            l_mid, "listening", "strict", "CET6", 4, assistance={"mode": "strict"}
+        )
+        window.db.submit_attempt(completed_aid, [], score=3, total=4, duration_ms=1000)
+        draft_aid = window.db.create_attempt(
+            l_mid, "listening", "strict", "CET6", 4, assistance={"mode": "strict"}
+        )
+        window.db.save_draft(
+            draft_aid,
+            {"answers": {"0": 2}, "position_ms": 5100, "text": "", "current_index": 0},
+            assistance={"mode": "strict"},
+            material_id=l_mid,
+        )
+
+        today = window.pages["today"]
+        today.scroll.setFixedWidth(668)
+        window.resize(900, 620)
+        window.show()
+        window.go("today")
+        qtbot.wait(60)
+
+        vp_w = today.scroll.viewport().width()
+        assert 650 <= vp_w <= 670
+        rows = [
+            r for r in today.plan_card.findChildren(PlanRow)
+            if r.isVisible() and r.item.get("kind") == "listening"
+        ]
+        assert len(rows) == 1
+        row = rows[0]
+        assert row.width() <= vp_w, f"PlanRow {row.width()}px > viewport {vp_w}px"
+        assert row.minimumSizeHint().width() <= vp_w
+        assert today.scroll.horizontalScrollBar().maximum() == 0
+
+        labels = [lb.text() for lb in row.findChildren(QLabel) if lb.isVisible()]
+        buttons = [b for b in row.findChildren(QPushButton) if b.isVisible()]
+        assert "已完成" in labels and "有草稿" in labels
+        assert [b.text() for b in buttons] == ["继续草稿"]
+
+        title_widgets = row.findChildren(ElidedLabel)
+        assert len(title_widgets) == 1
+        assert title_widgets[0].accessibleName() == long_title
+        assert title_widgets[0].toolTip() == long_title
+
+        qtbot.mouseClick(buttons[0], Qt.MouseButton.LeftButton)
+        qtbot.wait(50)
+        lp = window.pages["practice"].panels["listening"]
+        assert lp.session.attempt_id == draft_aid
+        assert lp.mode == "strict" and lp.session.mode == "strict"
+        assert lp.session.answers == {0: 2}
+        assert window.db.latest_completed_attempt(l_mid)["id"] == completed_aid
+    finally:
+        window.close()
+        apply_theme(app, 1.0)
+        qtbot.wait(20)
