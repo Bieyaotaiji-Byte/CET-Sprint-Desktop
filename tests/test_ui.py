@@ -3017,3 +3017,126 @@ def test_writing_starter_sentence_ui_modes_reopen_and_prompt_switch(qtbot, tmp_p
     wp.editor.setPlainText(raw_input)
     assert wp.words.text() == "8 词"
     window.close()
+
+
+def test_writing_sample_renders_plain_text_verbatim(qtbot, tmp_path, monkeypatch):
+    """Reference sample displays & and literal tags verbatim as PlainText across modes, narrow viewport, legacy and empty prompts."""
+    import json
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QLabel, QMessageBox
+    from cet_sprint.content import import_material
+
+    data_dir = tmp_path / "sample_plain_data"
+    window = MainWindow(data_dir)
+    qtbot.addWidget(window)
+    window.resize(900, 620)
+    window.show()
+    qtbot.wait(80)
+
+    literal_sample = "Tom & Sam study <b>literal tags</b>."
+    literal_pack = tmp_path / "writing-literal-sample.json"
+    literal_pack.write_text(
+        json.dumps(
+            {
+                "id": "writing-literal-sample",
+                "level": "CET6",
+                "title": "Literal Markup Sample",
+                "prompt": "Write a short paragraph on study habits.",
+                "minutes": 30,
+                "min_words": 60,
+                "outline": ["State your point."],
+                "rubric": ["任务完成", "组织连贯", "语言准确"],
+                "sample": literal_sample,
+                "source": "Synthetic",
+                "license": "original",
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    empty_pack = tmp_path / "writing-empty-sample.json"
+    empty_pack.write_text(
+        json.dumps(
+            {
+                "id": "writing-empty-sample",
+                "level": "CET6",
+                "title": "Empty Sample Prompt",
+                "prompt": "Write a short paragraph on daily routines.",
+                "minutes": 30,
+                "min_words": 60,
+                "outline": ["Outline point."],
+                "rubric": ["任务完成", "组织连贯", "语言准确"],
+                "sample": "",
+                "source": "Synthetic",
+                "license": "original",
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    import_material(window.db, window.content_dir, literal_pack, "writing")
+    import_material(window.db, window.content_dir, empty_pack, "writing")
+
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **kw: QMessageBox.StandardButton.Yes)
+    wp = window.pages["practice"].panels["writing"]
+
+    def _sample_body_label() -> QLabel:
+        item = wp.sample_card.body.itemAt(1)
+        assert item is not None and isinstance(item.widget(), QLabel)
+        return item.widget()
+
+    # 1. Strict mode with literal HTML/ampersand sample in narrow 900x620 window.
+    window.open_material("writing", "writing-literal-sample", mode="strict")
+    qtbot.wait(40)
+    assert window.width() == 900 and window.height() == 620
+    assert not wp.sample_card.isVisible()
+    wp.editor.setPlainText("Consistent practice helps learners improve steadily.")
+    wp._submit()
+    qtbot.wait(40)
+    assert wp.review_mode is True
+    assert wp.result is not None and wp.result["score"] is None
+    assert wp.mode_badge.text() == "已提交 · 未自评"
+    assert wp.sample_card.isVisible()
+    assert wp.sample_card.width() <= wp.width()
+
+    lbl = _sample_body_label()
+    assert lbl.textFormat() == Qt.TextFormat.PlainText
+    assert lbl.wordWrap() is True
+    assert bool(lbl.textInteractionFlags() & Qt.TextInteractionFlag.TextSelectableByMouse)
+    lbl.setSelection(0, len(literal_sample))
+    assert lbl.selectedText() == literal_sample
+
+    # 2. Switch to built-in legacy prompt (normal sample): hidden before submit, plain text after submit.
+    window.open_material("writing", "writing-failure-learning", mode="assisted")
+    qtbot.wait(40)
+    assert not wp.sample_card.isVisible()
+    legacy_sample = wp.material["sample"]
+    assert legacy_sample
+    wp.editor.setPlainText("Failure teaches patience and sharper judgment.")
+    wp._submit()
+    qtbot.wait(40)
+    assert wp.result is not None and wp.result["score"] is None
+    assert wp.sample_card.isVisible()
+    legacy_lbl = _sample_body_label()
+    assert legacy_lbl.textFormat() == Qt.TextFormat.PlainText
+    assert legacy_lbl.wordWrap() is True
+    assert bool(legacy_lbl.textInteractionFlags() & Qt.TextInteractionFlag.TextSelectableByMouse)
+    legacy_lbl.setSelection(0, len(legacy_sample))
+    assert legacy_lbl.selectedText() == legacy_sample
+
+    # 3. Switch to empty-sample prompt: hidden before submit, shows empty-sample hint after submit.
+    window.open_material("writing", "writing-empty-sample", mode="assisted")
+    qtbot.wait(40)
+    assert not wp.sample_card.isVisible()
+    wp.editor.setPlainText("Morning walks help me organize my thoughts.")
+    wp._submit()
+    qtbot.wait(40)
+    assert wp.result is not None and wp.result["score"] is None
+    assert wp.sample_card.isVisible()
+    empty_lbl = _sample_body_label()
+    assert empty_lbl.textFormat() == Qt.TextFormat.PlainText
+    assert empty_lbl.wordWrap() is True
+    assert bool(empty_lbl.textInteractionFlags() & Qt.TextInteractionFlag.TextSelectableByMouse)
+    empty_lbl.setSelection(0, len("本题未提供范文。"))
+    assert empty_lbl.selectedText() == "本题未提供范文。"
+    window.close()

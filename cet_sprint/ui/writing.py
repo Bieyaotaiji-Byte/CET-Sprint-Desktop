@@ -9,7 +9,6 @@ from PySide6.QtWidgets import (
     QComboBox,
     QFrame,
     QHBoxLayout,
-    QLabel,
     QMessageBox,
     QStackedWidget,
     QTextEdit,
@@ -492,8 +491,7 @@ class WritingPanel(QWidget):
         clear_layout(self.sample_card.body)
         self.sample_card.body.addWidget(label("参考范文（原创示例，非官方标准答案）", "pageTitle"))
         sample = self.material.get("sample", "")
-        text = QLabel(sample or "本题未提供范文。")
-        text.setWordWrap(True)
+        text = label(sample or "本题未提供范文。")
         text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         text.setStyleSheet("line-height:1.6;")
         self.sample_card.body.addWidget(text)
