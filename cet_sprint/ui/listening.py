@@ -630,6 +630,15 @@ class ListeningPanel(QWidget):
         self.play_button.setEnabled(True)
         self.submit_button.setEnabled(not self.review_mode)
         self.play_button.setText("继续" if position else "播放")
+        if not audio_path:
+            self.audio_error = True
+            self._cancel_pending_restore()
+            self.play_button.setEnabled(False)
+            self.submit_button.setEnabled(False)
+            self.status.setText("音频缺失或恢复时未唯一匹配，无法播放。请重新导入该听力包；已保存的答案不会丢失。")
+            self._update_time()
+            self._update_hints(position)
+            return
         self._expected_source = QUrl.fromLocalFile(audio_path)
         self.player.setSource(self._expected_source)
         self._apply_pending_position()

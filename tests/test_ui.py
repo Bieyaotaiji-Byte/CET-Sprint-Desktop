@@ -3140,3 +3140,274 @@ def test_writing_sample_renders_plain_text_verbatim(qtbot, tmp_path, monkeypatch
     empty_lbl.setSelection(0, len("本题未提供范文。"))
     assert empty_lbl.selectedText() == "本题未提供范文。"
     window.close()
+
+
+def test_cross_dir_backup_restore_and_restart_qt_loads_and_decodes_audio(qtbot, tmp_path):
+    import json
+    import shutil
+    from pathlib import Path
+
+    from PySide6.QtCore import QUrl
+
+    from cet_sprint.content import import_material
+    from cet_sprint.db import Database
+    from cet_sprint.ui.listening import READY_STATUSES
+
+    dir_a = tmp_path / "dir_a"
+    dir_b = tmp_path / "dir_b"
+    backup_zip = tmp_path / "cross_dir_backup.zip"
+
+    # Build a second listening pack using the exact same filename 'listening-demo.wav'
+    # as the bundled demo pack, but with a distinct 3-second synthetic WAV.
+    extra_src = tmp_path / "extra_src"
+    extra_src.mkdir(parents=True)
+    _write_wav(extra_src / "listening-demo.wav", 3)
+    extra_json = extra_src / "extra-listening.json"
+    extra_json.write_text(
+        json.dumps(
+            {
+                "schema": 2,
+                "id": "listening-same-name-extra",
+                "kind": "imported",
+                "level": "CET6",
+                "title": "Same Name Extra Pack",
+                "audio": "listening-demo.wav",
+                "duration_ms": 3000,
+                "segments": [{"start_ms": 0, "end_ms": 3000, "text": "Short synthetic clip."}],
+                "questions": [
+                    {
+                        "id": "q1",
+                        "prompt": "How long is this clip?",
+                        "choices": ["3 seconds", "10 seconds"],
+                        "correct": 0,
+                        "explanation": "Synthetic 3s clip.",
+                    }
+                ],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    window_a = MainWindow(dir_a)
+    qtbot.addWidget(window_a)
+    window_a.show()
+    qtbot.wait(120)
+    import_material(window_a.db, window_a.content_dir, extra_json, "listening")
+    window_a.set_exam_date("2027-03-20")
+    window_a.set_daily_minutes(45)
+    draft_aid = window_a.db.create_attempt("listening-urban-trees", "listening", "assisted", "CET6", 3)
+    window_a.db.save_draft(draft_aid, {"answers": {"0": 1}, "position_ms": 2000, "text": "", "current_index": 0})
+    window_a.db.backup(backup_zip)
+    window_a.close()
+    qtbot.wait(50)
+
+    # Remove original directory A completely, then restore into new directory B.
+    shutil.rmtree(dir_a)
+    Database.restore_backup(backup_zip, dir_b)
+
+    # Launch fresh MainWindow on dir_b (simulating restart) and verify real Qt decoding.
+    for _restart in range(2):
+        window_b = MainWindow(dir_b)
+        qtbot.addWidget(window_b)
+        window_b.show()
+        qtbot.wait(120)
+        assert window_b.exam_date == "2027-03-20"
+        assert window_b.daily_minutes == 45
+
+        panel = window_b.pages["practice"].panels["listening"]
+        expected_demo_audio = Path(window_b.db.get_material("listening-urban-trees")["audio_path"])
+        assert expected_demo_audio.is_relative_to(dir_b / "content") and expected_demo_audio.is_file()
+        window_b.open_material("listening", "listening-urban-trees", mode="assisted")
+        qtbot.waitUntil(
+            lambda: panel.player is not None
+            and panel.player.source() == QUrl.fromLocalFile(str(expected_demo_audio))
+            and panel.player.mediaStatus() in READY_STATUSES
+            and panel.player.duration() > 5000,
+            timeout=5000,
+        )
+        assert not panel.audio_error
+        assert panel.session is not None
+        assert panel.session.answers.get(0) == 1
+
+        expected_extra_audio = Path(window_b.db.get_material("listening-same-name-extra")["audio_path"])
+        assert expected_extra_audio.is_relative_to(dir_b / "content") and expected_extra_audio.is_file()
+        assert expected_extra_audio != expected_demo_audio
+        window_b.open_material("listening", "listening-same-name-extra", mode="assisted")
+        qtbot.waitUntil(
+            lambda: panel.player is not None
+            and panel.player.source() == QUrl.fromLocalFile(str(expected_extra_audio))
+            and panel.player.mediaStatus() in READY_STATUSES
+            and 2500 <= panel.player.duration() <= 3500,
+            timeout=5000,
+        )
+        assert not panel.audio_error
+        window_b.close()
+        qtbot.wait(50)
+
+
+def test_main_window_restore_shows_user_notice_for_ambiguous_legacy_and_keeps_audio_on_failure(
+    qtbot, tmp_path, monkeypatch
+):
+    import hashlib
+    import json
+    import os
+    import zipfile
+    from pathlib import Path
+
+    from PySide6.QtCore import QProcess, QUrl
+    from PySide6.QtWidgets import QApplication, QMessageBox
+
+    from cet_sprint.content import import_material
+    from cet_sprint.db import Database
+    from cet_sprint.ui.listening import READY_STATUSES
+
+    # 1. Build a legacy flat ZIP with two same-named listening packs (ambiguous).
+    src = tmp_path / "src_amb"
+    for sub, mid, title, secs in (("a", "amb-ui-1", "Ambiguous One", 2), ("b", "amb-ui-2", "Ambiguous Two", 4)):
+        folder = src / sub
+        folder.mkdir(parents=True)
+        _write_wav(folder / "same.wav", secs)
+        (folder / f"{mid}.json").write_text(
+            json.dumps(
+                {
+                    "schema": 2,
+                    "id": mid,
+                    "kind": "imported",
+                    "level": "CET6",
+                    "title": title,
+                    "audio": "same.wav",
+                    "duration_ms": secs * 1000,
+                    "segments": [{"start_ms": 0, "end_ms": secs * 1000, "text": title}],
+                    "questions": [{"id": "q1", "prompt": "Q?", "choices": ["A", "B"], "correct": 0}],
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+
+    seed = tmp_path / "seed_amb"
+    seed_db = Database(seed / "study.sqlite3")
+    try:
+        import_material(seed_db, seed / "content", src / "a" / "amb-ui-1.json", "listening")
+        import_material(seed_db, seed / "content", src / "b" / "amb-ui-2.json", "listening")
+    finally:
+        seed_db.close()
+
+    ambig_zip = tmp_path / "legacy_ambig_ui.zip"
+    with zipfile.ZipFile(ambig_zip, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.write(seed / "study.sqlite3", "study.sqlite3")
+        zf.writestr("manifest.json", json.dumps({"app": "CET Sprint", "schema_version": 2, "created_at": 1700000000}))
+        zf.write(src / "a" / "same.wav", "content/same.wav")
+
+    notices: list[tuple[str, str, str]] = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda _p, title, text: notices.append(("warning", title, text)))
+    monkeypatch.setattr(QMessageBox, "information", lambda _p, title, text: notices.append(("info", title, text)))
+    monkeypatch.setattr(QMessageBox, "critical", lambda _p, title, text: notices.append(("critical", title, text)))
+    monkeypatch.setattr(QProcess, "startDetached", lambda *_a, **_kw: True)
+    monkeypatch.setattr(QApplication, "quit", lambda: None)
+
+    target_warn = tmp_path / "target_warn"
+    window = MainWindow(target_warn)
+    qtbot.addWidget(window)
+    window.show()
+    qtbot.wait(80)
+    window.restore_backup(str(ambig_zip))
+    window.close()
+    qtbot.wait(40)
+
+    assert len(notices) == 1
+    kind, title, text = notices[0]
+    assert kind == "warning"
+    assert "部分音频未恢复" in title
+    assert "Ambiguous One" in text and "Ambiguous Two" in text and "歧义" in text
+
+    # Reopen after restore: unresolved material has empty audio_path and explicit UI error state.
+    reopened = MainWindow(target_warn)
+    qtbot.addWidget(reopened)
+    reopened.show()
+    qtbot.wait(80)
+    assert reopened.db.get_material("amb-ui-1")["audio_path"] == ""
+    reopened.open_material("listening", "amb-ui-1", mode="assisted")
+    qtbot.wait(50)
+    panel = reopened.pages["practice"].panels["listening"]
+    assert panel.audio_error is True
+    assert not panel.play_button.isEnabled()
+    assert "音频缺失或恢复时未唯一匹配" in panel.status.text()
+    reopened.close()
+    qtbot.wait(40)
+
+    # 2. Failure injection on study.sqlite3 replace via MainWindow.restore_backup:
+    # B's existing same-ID same-name audio stays intact and decodes in Qt.
+    dir_a = tmp_path / "ui_fail_a"
+    dir_b = tmp_path / "ui_fail_b"
+    pack_a_dir = tmp_path / "ui_pack_a"
+    pack_b_dir = tmp_path / "ui_pack_b"
+    pack_a_dir.mkdir()
+    pack_b_dir.mkdir()
+    _write_wav(pack_a_dir / "shared.wav", 2)
+    _write_wav(pack_b_dir / "shared.wav", 5)
+    for folder, title, secs in ((pack_a_dir, "A Pack", 2), (pack_b_dir, "B Pack", 5)):
+        (folder / "pack.json").write_text(
+            json.dumps(
+                {
+                    "schema": 2,
+                    "id": "same-id-ui",
+                    "kind": "imported",
+                    "level": "CET6",
+                    "title": title,
+                    "audio": "shared.wav",
+                    "duration_ms": secs * 1000,
+                    "segments": [{"start_ms": 0, "end_ms": secs * 1000, "text": title}],
+                    "questions": [{"id": "q1", "prompt": "Q?", "choices": ["A", "B"], "correct": 0}],
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+
+    db_a = Database(dir_a / "study.sqlite3")
+    try:
+        import_material(db_a, dir_a / "content", pack_a_dir / "pack.json", "listening")
+        backup_a = tmp_path / "ui_backup_a.zip"
+        db_a.backup(backup_a)
+    finally:
+        db_a.close()
+
+    window_b = MainWindow(dir_b)
+    qtbot.addWidget(window_b)
+    window_b.show()
+    qtbot.wait(80)
+    import_material(window_b.db, window_b.content_dir, pack_b_dir / "pack.json", "listening")
+    b_audio = dir_b / "content" / "same-id-ui" / "shared.wav"
+    b_audio_sha = hashlib.sha256(b_audio.read_bytes()).hexdigest()
+
+    notices.clear()
+    real_replace = os.replace
+
+    def fail_db(src_path, dst_path):
+        if Path(dst_path) == dir_b / "study.sqlite3":
+            raise OSError("disk full during final switch")
+        return real_replace(src_path, dst_path)
+
+    monkeypatch.setattr(os, "replace", fail_db)
+    window_b.restore_backup(str(backup_a))
+    monkeypatch.setattr(os, "replace", real_replace)
+
+    assert len(notices) == 1 and notices[0][0] == "critical" and "恢复失败" in notices[0][1]
+    assert hashlib.sha256(b_audio.read_bytes()).hexdigest() == b_audio_sha
+    assert list((dir_b / "content").glob("restored-*")) == []
+
+    # Qt still loads and decodes B's original 5-second audio after failed restore.
+    window_b.open_material("listening", "same-id-ui", mode="assisted")
+    panel_b = window_b.pages["practice"].panels["listening"]
+    qtbot.waitUntil(
+        lambda: panel_b.player is not None
+        and panel_b.player.source() == QUrl.fromLocalFile(str(b_audio))
+        and panel_b.player.mediaStatus() in READY_STATUSES
+        and 4500 <= panel_b.player.duration() <= 5500,
+        timeout=5000,
+    )
+    assert not panel_b.audio_error
+    window_b.close()
+    qtbot.wait(40)

@@ -628,3 +628,517 @@ def test_fsrs_early_practice_marker_paired_replay_states_reopen_and_rollback(tmp
     assert after_card == before_card
     assert db.conn.execute("SELECT COUNT(*) FROM reviews WHERE card_id=?", (target_id,)).fetchone()[0] == before_count
     db.close()
+
+
+def _write_test_wav(path: Path, seconds: int, amplitude: int = 0) -> None:
+    import struct
+    import wave
+
+    sample_rate = 8000
+    frame_count = sample_rate * seconds
+    sample = struct.pack("<h", amplitude)
+    with wave.open(str(path), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        wf.writeframes(sample * frame_count)
+
+
+def _make_listening_pack(folder: Path, material_id: str, title: str, audio_name: str, seconds: int, amplitude: int = 0) -> Path:
+    folder.mkdir(parents=True, exist_ok=True)
+    wav_path = folder / audio_name
+    _write_test_wav(wav_path, seconds, amplitude=amplitude)
+    pack = {
+        "schema": 2,
+        "id": material_id,
+        "kind": "imported",
+        "level": "CET6",
+        "title": title,
+        "audio": audio_name,
+        "duration_ms": seconds * 1000,
+        "segments": [{"start_ms": 0, "end_ms": seconds * 1000, "text": f"Transcript for {material_id}."}],
+        "questions": [
+            {
+                "id": "q1",
+                "prompt": f"Question for {material_id}?",
+                "choices": ["Option A", "Option B"],
+                "correct": 0,
+                "explanation": "Because it matches.",
+            }
+        ],
+    }
+    json_path = folder / f"{material_id}.json"
+    json_path.write_text(json.dumps(pack, ensure_ascii=False), encoding="utf-8")
+    return json_path
+
+
+def test_backup_restore_new_format_isolates_same_named_audio_and_supports_rebackup(tmp_path):
+    import hashlib
+    import shutil
+    import zipfile
+
+    from cet_sprint.content import import_material, material_from_db
+
+    dir_a = tmp_path / "dir_a"
+    dir_b = tmp_path / "dir_b"
+    dir_c = tmp_path / "dir_c"
+    src_root = tmp_path / "sources"
+
+    pack_a = _make_listening_pack(src_root / "src_a", "mat-alpha", "Alpha Pack", "shared.wav", seconds=2, amplitude=100)
+    pack_b = _make_listening_pack(src_root / "src_b", "mat-beta", "Beta Pack", "shared.wav", seconds=4, amplitude=500)
+    sha_alpha = hashlib.sha256((src_root / "src_a" / "shared.wav").read_bytes()).hexdigest()
+    sha_beta = hashlib.sha256((src_root / "src_b" / "shared.wav").read_bytes()).hexdigest()
+    assert sha_alpha != sha_beta
+
+    db_a = Database(dir_a / "study.sqlite3")
+    try:
+        import_material(db_a, dir_a / "content", pack_a, "listening")
+        import_material(db_a, dir_a / "content", pack_b, "listening")
+        db_a.ingest_cards(HEADER + "CET6\tportable\t\t便携词\t自编\n")
+        db_a.set_setting("level", "CET4")
+        db_a.set_setting("daily_minutes", "45")
+        db_a.save_reading_progress("reading-x", 2, 580, 140, 1)
+        draft_id = db_a.create_attempt("mat-alpha", "listening", "assisted", "CET6", 1)
+        db_a.save_draft(draft_id, {"answers": {"0": 1}, "position_ms": 1200, "text": "", "current_index": 0})
+        done_id = db_a.create_attempt("mat-beta", "listening", "strict", "CET6", 1)
+        db_a.submit_attempt(done_id, [{"question_id": "mat-beta:q1", "ordinal": 0, "choice": 0, "correct": 1}], 1.0, 1, 900)
+
+        backup_zip = tmp_path / "backup_a.zip"
+        db_a.backup(backup_zip)
+    finally:
+        db_a.close()
+
+    with zipfile.ZipFile(backup_zip) as zf:
+        names = zf.namelist()
+        assert "content/mat-alpha/shared.wav" in names
+        assert "content/mat-beta/shared.wav" in names
+        assert "content/shared.wav" not in names
+        manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
+        assert manifest.get("content_layout") == "by_material_id"
+
+    zip_sha_before = hashlib.sha256(backup_zip.read_bytes()).hexdigest()
+    shutil.rmtree(dir_a)
+
+    # Pre-seed dir_b with existing DB and unrelated content file to verify preservation.
+    existing_db = Database(dir_b / "study.sqlite3")
+    existing_db.set_setting("level", "CET6")
+    existing_db.ingest_cards(HEADER + "CET6\tkeepold\t\t旧词\t自编\n")
+    existing_db.close()
+    unrelated_file = dir_b / "content" / "unrelated.txt"
+    unrelated_file.parent.mkdir(parents=True, exist_ok=True)
+    unrelated_file.write_text("keep-me", encoding="utf-8")
+
+    warnings: list[str] = []
+    restored_path = Database.restore_backup(backup_zip, dir_b, warnings=warnings)
+    assert warnings == []
+    assert hashlib.sha256(backup_zip.read_bytes()).hexdigest() == zip_sha_before
+    assert unrelated_file.read_text(encoding="utf-8") == "keep-me"
+    before_snaps = list(dir_b.glob("study.before-restore-*.sqlite3"))
+    assert len(before_snaps) == 1
+
+    db_b = Database(restored_path)
+    try:
+        row_alpha = db_b.get_material("mat-alpha")
+        row_beta = db_b.get_material("mat-beta")
+        path_alpha = Path(row_alpha["audio_path"])
+        path_beta = Path(row_beta["audio_path"])
+        assert path_alpha != path_beta
+        assert path_alpha.is_relative_to(dir_b / "content")
+        assert path_beta.is_relative_to(dir_b / "content")
+        assert path_alpha.parent.name == "mat-alpha" and path_alpha.name == "shared.wav"
+        assert path_beta.parent.name == "mat-beta" and path_beta.name == "shared.wav"
+        assert path_alpha.is_file() and path_beta.is_file()
+        assert hashlib.sha256(path_alpha.read_bytes()).hexdigest() == sha_alpha
+        assert hashlib.sha256(path_beta.read_bytes()).hexdigest() == sha_beta
+        assert not (dir_b / "content" / "shared.wav").exists()
+        assert Path(material_from_db(db_b, "mat-alpha")["audio_path"]) == path_alpha
+        assert Path(material_from_db(db_b, "mat-beta")["audio_path"]) == path_beta
+
+        # Progress, settings, vocab, and drafts are preserved.
+        assert db_b.get_setting("level") == "CET4"
+        assert db_b.get_setting("daily_minutes") == "45"
+        assert db_b.reading_progress("reading-x") == {
+            "last_question": 2,
+            "splitter_pos": 580,
+            "scroll_value": 140,
+            "single_view": 1,
+        }
+        assert db_b.cards("CET6", now=int(time.time()))[0]["word"] == "portable"
+        draft = db_b.unfinished_attempt("mat-alpha")
+        assert draft is not None and json.loads(draft["draft_json"])["position_ms"] == 1200
+        completed = db_b.latest_completed_attempt("mat-beta")
+        assert completed is not None and completed["score"] == 1.0
+
+        # Repeated backup from B -> delete B -> restore into C.
+        backup_zip_2 = tmp_path / "backup_b.zip"
+        db_b.backup(backup_zip_2)
+    finally:
+        db_b.close()
+
+    with zipfile.ZipFile(backup_zip_2) as zf:
+        assert "content/mat-alpha/shared.wav" in zf.namelist()
+        assert "content/mat-beta/shared.wav" in zf.namelist()
+
+    shutil.rmtree(dir_b)
+    restored_c = Database.restore_backup(backup_zip_2, dir_c)
+    db_c = Database(restored_c)
+    try:
+        c_alpha = Path(db_c.get_material("mat-alpha")["audio_path"])
+        c_beta = Path(db_c.get_material("mat-beta")["audio_path"])
+        assert c_alpha.is_relative_to(dir_c / "content") and c_alpha.is_file()
+        assert c_beta.is_relative_to(dir_c / "content") and c_beta.is_file()
+        assert hashlib.sha256(c_alpha.read_bytes()).hexdigest() == sha_alpha
+        assert hashlib.sha256(c_beta.read_bytes()).hexdigest() == sha_beta
+    finally:
+        db_c.close()
+
+
+def test_restore_legacy_flat_zip_unique_missing_ambiguous_and_windows_paths(tmp_path):
+    import hashlib
+    import zipfile
+
+    from cet_sprint.content import import_material, material_from_db
+
+    src_root = tmp_path / "legacy_src"
+
+    # 1. Legacy unique flat ZIP with Windows absolute path restored on Linux.
+    win_pack = _make_listening_pack(src_root / "win", "mat-win", "Windows Pack", "win-demo.wav", seconds=2, amplitude=200)
+    win_wav = src_root / "win" / "win-demo.wav"
+    win_sha = hashlib.sha256(win_wav.read_bytes()).hexdigest()
+
+    seed_win = tmp_path / "seed_win"
+    db_w = Database(seed_win / "study.sqlite3")
+    try:
+        import_material(db_w, seed_win / "content", win_pack, "listening")
+        db_w.set_setting("exam_date", "2027-06-15")
+        win_abs = r"C:\Users\alice\AppData\Roaming\CET Sprint\content\mat-win\win-demo.wav"
+        content_obj = db_w.material_content("mat-win")
+        content_obj["audio_path"] = win_abs
+        content_obj.pop("audio_name", None)
+        with db_w.conn:
+            db_w.conn.execute(
+                "UPDATE materials SET audio_path=?, content_json=? WHERE id=?",
+                (win_abs, json.dumps(content_obj, ensure_ascii=False), "mat-win"),
+            )
+    finally:
+        db_w.close()
+
+    legacy_win_zip = tmp_path / "legacy_win.zip"
+    with zipfile.ZipFile(legacy_win_zip, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.write(seed_win / "study.sqlite3", "study.sqlite3")
+        zf.writestr("manifest.json", json.dumps({"app": "CET Sprint", "schema_version": 2, "created_at": 1700000000}))
+        zf.write(win_wav, "content/win-demo.wav")
+        zf.writestr("content/../escape.wav", b"should-never-be-extracted")
+
+    dir_win = tmp_path / "restored_win"
+    win_warnings: list[str] = []
+    Database.restore_backup(legacy_win_zip, dir_win, warnings=win_warnings)
+    assert win_warnings == []
+    assert not (tmp_path / "escape.wav").exists()
+    assert not (dir_win / "escape.wav").exists()
+    assert not (dir_win / "content" / "win-demo.wav").exists()
+    db_win_out = Database(dir_win / "study.sqlite3")
+    try:
+        win_restored_audio = Path(db_win_out.get_material("mat-win")["audio_path"])
+        assert win_restored_audio.is_relative_to(dir_win / "content")
+        assert win_restored_audio.parent.name == "mat-win" and win_restored_audio.name == "win-demo.wav"
+        assert win_restored_audio.is_file()
+        assert hashlib.sha256(win_restored_audio.read_bytes()).hexdigest() == win_sha
+        assert Path(material_from_db(db_win_out, "mat-win")["audio_path"]) == win_restored_audio
+        assert db_win_out.get_setting("exam_date") == "2027-06-15"
+    finally:
+        db_win_out.close()
+
+    # 2. Legacy flat ZIP with one missing audio and one uniquely present audio.
+    pack_ok = _make_listening_pack(src_root / "ok", "mat-ok", "Present", "ok.wav", seconds=2, amplitude=300)
+    pack_miss = _make_listening_pack(src_root / "miss", "mat-miss", "Missing", "absent.wav", seconds=2, amplitude=400)
+    seed_miss = tmp_path / "seed_miss"
+    db_m = Database(seed_miss / "study.sqlite3")
+    try:
+        import_material(db_m, seed_miss / "content", pack_ok, "listening")
+        import_material(db_m, seed_miss / "content", pack_miss, "listening")
+    finally:
+        db_m.close()
+
+    legacy_miss_zip = tmp_path / "legacy_miss.zip"
+    with zipfile.ZipFile(legacy_miss_zip, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.write(seed_miss / "study.sqlite3", "study.sqlite3")
+        zf.writestr("manifest.json", json.dumps({"app": "CET Sprint", "schema_version": 2, "created_at": 1700000000}))
+        zf.write(src_root / "ok" / "ok.wav", "content/ok.wav")
+
+    dir_miss = tmp_path / "restored_miss"
+    miss_warnings: list[str] = []
+    Database.restore_backup(legacy_miss_zip, dir_miss, warnings=miss_warnings)
+    assert len(miss_warnings) == 1 and "absent.wav" in miss_warnings[0]
+    db_m_out = Database(dir_miss / "study.sqlite3")
+    try:
+        ok_path = Path(db_m_out.get_material("mat-ok")["audio_path"])
+        assert ok_path.is_relative_to(dir_miss / "content") and ok_path.is_file()
+        assert db_m_out.get_material("mat-miss")["audio_path"] == ""
+        assert material_from_db(db_m_out, "mat-miss")["audio_path"] == ""
+    finally:
+        db_m_out.close()
+
+    # 3. Legacy flat ZIP with same-name ambiguity (two materials both reference same.wav):
+    # neither is guessed or silently bound to old path or the other's audio.
+    pack_1 = _make_listening_pack(src_root / "amb1", "mat-amb-1", "Amb 1", "same.wav", seconds=2, amplitude=111)
+    pack_2 = _make_listening_pack(src_root / "amb2", "mat-amb-2", "Amb 2", "same.wav", seconds=3, amplitude=222)
+    seed_amb = tmp_path / "seed_amb"
+    db_amb = Database(seed_amb / "study.sqlite3")
+    try:
+        import_material(db_amb, seed_amb / "content", pack_1, "listening")
+        import_material(db_amb, seed_amb / "content", pack_2, "listening")
+    finally:
+        db_amb.close()
+
+    legacy_amb_zip = tmp_path / "legacy_amb.zip"
+    with zipfile.ZipFile(legacy_amb_zip, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.write(seed_amb / "study.sqlite3", "study.sqlite3")
+        zf.writestr("manifest.json", json.dumps({"app": "CET Sprint", "schema_version": 2, "created_at": 1700000000}))
+        zf.write(src_root / "amb1" / "same.wav", "content/same.wav")
+    amb_zip_sha = hashlib.sha256(legacy_amb_zip.read_bytes()).hexdigest()
+
+    dir_amb = tmp_path / "restored_amb"
+    amb_warnings: list[str] = []
+    Database.restore_backup(legacy_amb_zip, dir_amb, warnings=amb_warnings)
+    assert len(amb_warnings) == 2
+    assert all("歧义" in item for item in amb_warnings)
+    assert hashlib.sha256(legacy_amb_zip.read_bytes()).hexdigest() == amb_zip_sha
+    assert list((dir_amb / "content").rglob("*.wav")) == []
+    db_amb_out = Database(dir_amb / "study.sqlite3")
+    try:
+        assert db_amb_out.get_material("mat-amb-1")["audio_path"] == ""
+        assert db_amb_out.get_material("mat-amb-2")["audio_path"] == ""
+        assert material_from_db(db_amb_out, "mat-amb-1")["audio_path"] == ""
+        assert material_from_db(db_amb_out, "mat-amb-2")["audio_path"] == ""
+    finally:
+        db_amb_out.close()
+
+    # 4. Legacy flat ZIP with duplicate same-name entries or hash mismatch is never guessed.
+    legacy_dup_zip = tmp_path / "legacy_dup.zip"
+    with zipfile.ZipFile(legacy_dup_zip, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.write(seed_amb / "study.sqlite3", "study.sqlite3")
+        zf.writestr("manifest.json", json.dumps({"app": "CET Sprint", "schema_version": 2, "created_at": 1700000000}))
+        zf.write(src_root / "amb1" / "same.wav", "content/same.wav")
+        zf.write(src_root / "amb2" / "same.wav", "content/same.wav")
+    dir_dup = tmp_path / "restored_dup"
+    dup_warnings: list[str] = []
+    Database.restore_backup(legacy_dup_zip, dir_dup, warnings=dup_warnings)
+    assert len(dup_warnings) == 2
+    assert list((dir_dup / "content").rglob("*.wav")) == []
+
+    legacy_bad_hash_zip = tmp_path / "legacy_bad_hash.zip"
+    with zipfile.ZipFile(legacy_bad_hash_zip, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.write(seed_win / "study.sqlite3", "study.sqlite3")
+        zf.writestr("manifest.json", json.dumps({"app": "CET Sprint", "schema_version": 2, "created_at": 1700000000}))
+        zf.writestr("content/win-demo.wav", b"RIFFwrong-audio-bytes")
+    dir_bad_hash = tmp_path / "restored_bad_hash"
+    bh_warnings: list[str] = []
+    Database.restore_backup(legacy_bad_hash_zip, dir_bad_hash, warnings=bh_warnings)
+    assert len(bh_warnings) == 1 and "哈希" in bh_warnings[0]
+    assert list((dir_bad_hash / "content").rglob("*.wav")) == []
+    db_bh = Database(dir_bad_hash / "study.sqlite3")
+    try:
+        assert db_bh.get_material("mat-win")["audio_path"] == ""
+    finally:
+        db_bh.close()
+
+
+def test_restore_failure_on_db_replace_preserves_existing_same_id_audio_and_cleans_up_staged_files(tmp_path, monkeypatch):
+    import hashlib
+    import os
+    import pytest
+
+    from cet_sprint.content import import_material
+
+    dir_a = tmp_path / "dir_a"
+    dir_b = tmp_path / "dir_b"
+    src_root = tmp_path / "collision_src"
+
+    # Two synthetic packs with the EXACT SAME material_id and audio filename,
+    # but different audio contents and settings.
+    pack_a = _make_listening_pack(src_root / "a", "mat-same-id", "Pack A", "shared.wav", seconds=2, amplitude=120)
+    pack_b = _make_listening_pack(src_root / "b", "mat-same-id", "Pack B", "shared.wav", seconds=4, amplitude=900)
+    sha_a = hashlib.sha256((src_root / "a" / "shared.wav").read_bytes()).hexdigest()
+    sha_b = hashlib.sha256((src_root / "b" / "shared.wav").read_bytes()).hexdigest()
+    assert sha_a != sha_b
+
+    db_a = Database(dir_a / "study.sqlite3")
+    try:
+        import_material(db_a, dir_a / "content", pack_a, "listening")
+        db_a.set_setting("daily_minutes", "30")
+        backup_a = tmp_path / "backup_a.zip"
+        db_a.backup(backup_a)
+    finally:
+        db_a.close()
+
+    db_b = Database(dir_b / "study.sqlite3")
+    try:
+        import_material(db_b, dir_b / "content", pack_b, "listening")
+        db_b.set_setting("daily_minutes", "75")
+        draft_b = db_b.create_attempt("mat-same-id", "listening", "assisted", "CET6", 1)
+        db_b.save_draft(draft_b, {"answers": {"0": 0}, "position_ms": 2500, "text": "", "current_index": 0})
+    finally:
+        db_b.close()
+
+    b_db_path = dir_b / "study.sqlite3"
+    b_audio_path = dir_b / "content" / "mat-same-id" / "shared.wav"
+    b_db_sha_before = hashlib.sha256(b_db_path.read_bytes()).hexdigest()
+    b_audio_sha_before = hashlib.sha256(b_audio_path.read_bytes()).hexdigest()
+    backup_a_sha_before = hashlib.sha256(backup_a.read_bytes()).hexdigest()
+    assert b_audio_sha_before == sha_b
+
+    real_replace = os.replace
+
+    def fail_on_db_replace(src, dst):
+        if Path(dst) == b_db_path:
+            raise OSError("simulated disk write failure on study.sqlite3")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", fail_on_db_replace)
+    with pytest.raises(OSError, match="simulated disk write failure"):
+        Database.restore_backup(backup_a, dir_b)
+    monkeypatch.undo()
+
+    # B's original DB and original audio must be byte-for-byte untouched,
+    # and the failed restore's staged subtree must be cleaned up.
+    assert hashlib.sha256(b_db_path.read_bytes()).hexdigest() == b_db_sha_before
+    assert hashlib.sha256(b_audio_path.read_bytes()).hexdigest() == sha_b
+    assert hashlib.sha256(backup_a.read_bytes()).hexdigest() == backup_a_sha_before
+    assert list((dir_b / "content").glob("restored-*")) == []
+
+    db_b_after = Database(b_db_path)
+    try:
+        assert db_b_after.get_setting("daily_minutes") == "75"
+        assert Path(db_b_after.get_material("mat-same-id")["audio_path"]) == b_audio_path
+        draft = db_b_after.unfinished_attempt("mat-same-id")
+        assert draft is not None and json.loads(draft["draft_json"])["position_ms"] == 2500
+    finally:
+        db_b_after.close()
+
+    # Hash-verified reuse: when canonical audio already matches the backup hash,
+    # restoring into dir_a reuses canonical audio without creating a redundant subtree.
+    Database.restore_backup(backup_a, dir_a)
+    assert list((dir_a / "content").glob("restored-*")) == []
+    db_a_reused = Database(dir_a / "study.sqlite3")
+    try:
+        reused = Path(db_a_reused.get_material("mat-same-id")["audio_path"])
+        assert reused == dir_a / "content" / "mat-same-id" / "shared.wav"
+        assert hashlib.sha256(reused.read_bytes()).hexdigest() == sha_a
+    finally:
+        db_a_reused.close()
+
+
+def test_restore_new_format_verifies_audio_hash_and_size_while_allowing_legacy_no_metadata(tmp_path):
+    import hashlib
+    import zipfile
+
+    from cet_sprint.content import import_material, material_from_db
+
+    src_root = tmp_path / "iso_verify_src"
+    pack_orig = _make_listening_pack(src_root / "orig", "mat-iso-verify", "Iso Verify", "clip.wav", seconds=2, amplitude=150)
+    orig_wav = src_root / "orig" / "clip.wav"
+    tampered_wav = src_root / "tampered.wav"
+    _write_test_wav(tampered_wav, seconds=2, amplitude=750)
+    assert len(tampered_wav.read_bytes()) == len(orig_wav.read_bytes())
+    assert hashlib.sha256(tampered_wav.read_bytes()).hexdigest() != hashlib.sha256(orig_wav.read_bytes()).hexdigest()
+
+    dir_a = tmp_path / "dir_a"
+    db_a = Database(dir_a / "study.sqlite3")
+    try:
+        import_material(db_a, dir_a / "content", pack_orig, "listening")
+        orig_zip = tmp_path / "orig_iso.zip"
+        db_a.backup(orig_zip)
+    finally:
+        db_a.close()
+
+    # Replace only the isolated payload with a same-byte-length, different-content valid WAV
+    # (ZIP CRC is valid, DB/manifest/filename stay identical).
+    tampered_zip = tmp_path / "tampered_iso.zip"
+    with zipfile.ZipFile(orig_zip, "r") as zin, zipfile.ZipFile(tampered_zip, "w", zipfile.ZIP_DEFLATED) as zout:
+        for info in zin.infolist():
+            if info.filename == "content/mat-iso-verify/clip.wav":
+                zout.write(tampered_wav, info.filename)
+            else:
+                zout.writestr(info, zin.read(info.filename))
+
+    dir_tampered = tmp_path / "restored_tampered"
+    tampered_warnings: list[str] = []
+    Database.restore_backup(tampered_zip, dir_tampered, warnings=tampered_warnings)
+    assert len(tampered_warnings) == 1
+    assert "clip.wav" in tampered_warnings[0] and "哈希" in tampered_warnings[0]
+    assert list((dir_tampered / "content").rglob("*.wav")) == []
+    db_t = Database(dir_tampered / "study.sqlite3")
+    try:
+        assert db_t.get_material("mat-iso-verify")["audio_path"] == ""
+        assert material_from_db(db_t, "mat-iso-verify")["audio_path"] == ""
+    finally:
+        db_t.close()
+
+    # Size-only mismatch when audio_hash is absent but audio_bytes is recorded.
+    dir_size_seed = tmp_path / "dir_size_seed"
+    db_s = Database(dir_size_seed / "study.sqlite3")
+    try:
+        import_material(db_s, dir_size_seed / "content", pack_orig, "listening")
+        content_obj = db_s.material_content("mat-iso-verify")
+        content_obj.pop("audio_hash", None)
+        with db_s.conn:
+            db_s.conn.execute(
+                "UPDATE materials SET content_json=? WHERE id=?",
+                (json.dumps(content_obj, ensure_ascii=False), "mat-iso-verify"),
+            )
+        size_base_zip = tmp_path / "size_base.zip"
+        db_s.backup(size_base_zip)
+    finally:
+        db_s.close()
+
+    longer_wav = src_root / "longer.wav"
+    _write_test_wav(longer_wav, seconds=3, amplitude=150)
+    size_mismatch_zip = tmp_path / "size_mismatch.zip"
+    with zipfile.ZipFile(size_base_zip, "r") as zin, zipfile.ZipFile(size_mismatch_zip, "w", zipfile.ZIP_DEFLATED) as zout:
+        for info in zin.infolist():
+            if info.filename == "content/mat-iso-verify/clip.wav":
+                zout.write(longer_wav, info.filename)
+            else:
+                zout.writestr(info, zin.read(info.filename))
+
+    dir_size_out = tmp_path / "restored_size_mismatch"
+    size_warnings: list[str] = []
+    Database.restore_backup(size_mismatch_zip, dir_size_out, warnings=size_warnings)
+    assert len(size_warnings) == 1 and "大小" in size_warnings[0]
+    assert list((dir_size_out / "content").rglob("*.wav")) == []
+    db_so = Database(dir_size_out / "study.sqlite3")
+    try:
+        assert db_so.get_material("mat-iso-verify")["audio_path"] == ""
+    finally:
+        db_so.close()
+
+    # Old record with neither audio_hash nor audio_bytes remains compatible and restores cleanly.
+    dir_nometa_seed = tmp_path / "dir_nometa_seed"
+    db_nm = Database(dir_nometa_seed / "study.sqlite3")
+    try:
+        import_material(db_nm, dir_nometa_seed / "content", pack_orig, "listening")
+        content_obj = db_nm.material_content("mat-iso-verify")
+        content_obj.pop("audio_hash", None)
+        content_obj.pop("audio_bytes", None)
+        with db_nm.conn:
+            db_nm.conn.execute(
+                "UPDATE materials SET content_json=? WHERE id=?",
+                (json.dumps(content_obj, ensure_ascii=False), "mat-iso-verify"),
+            )
+        nometa_zip = tmp_path / "nometa_iso.zip"
+        db_nm.backup(nometa_zip)
+    finally:
+        db_nm.close()
+
+    dir_nometa_out = tmp_path / "restored_nometa"
+    nometa_warnings: list[str] = []
+    Database.restore_backup(nometa_zip, dir_nometa_out, warnings=nometa_warnings)
+    assert nometa_warnings == []
+    db_nmo = Database(dir_nometa_out / "study.sqlite3")
+    try:
+        restored_audio = Path(db_nmo.get_material("mat-iso-verify")["audio_path"])
+        assert restored_audio.is_relative_to(dir_nometa_out / "content") and restored_audio.is_file()
+        assert hashlib.sha256(restored_audio.read_bytes()).hexdigest() == hashlib.sha256(orig_wav.read_bytes()).hexdigest()
+    finally:
+        db_nmo.close()

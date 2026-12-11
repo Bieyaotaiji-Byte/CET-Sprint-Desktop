@@ -7,15 +7,20 @@ recreated and old review history is never rewritten.
 """
 from __future__ import annotations
 
+import hashlib
 import json
+import os
+import re
 import shutil
 import sqlite3
+import stat
 import tempfile
 import time
+import uuid
 import zipfile
 from contextlib import contextmanager
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Iterable
 
 import fsrs
@@ -1099,39 +1104,70 @@ class Database:
         with tempfile.TemporaryDirectory() as tmp:
             snapshot = Path(tmp) / "study.sqlite3"
             dest = sqlite3.connect(str(snapshot))
-            self.conn.backup(dest)
-            dest.close()
+            try:
+                self.conn.backup(dest)
+            finally:
+                dest.close()
             manifest = {
                 "app": "CET Sprint",
                 "schema_version": SCHEMA_VERSION,
+                "content_layout": BACKUP_CONTENT_LAYOUT,
                 "created_at": _now(),
                 "cards": self.conn.execute("SELECT COUNT(*) c FROM cards").fetchone()["c"],
                 "attempts": self.conn.execute("SELECT COUNT(*) c FROM attempts").fetchone()["c"],
                 "materials": self.conn.execute("SELECT COUNT(*) c FROM materials").fetchone()["c"],
             }
-            with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as zf:
-                zf.write(snapshot, "study.sqlite3")
-                zf.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
-                if include_content:
-                    for row in self.conn.execute(
-                        "SELECT audio_path FROM materials WHERE audio_path<>''"
-                    ):
-                        audio = Path(row["audio_path"])
-                        if audio.is_file():
-                            zf.write(audio, f"content/{audio.name}")
+            tmp_zip: Path | None = None
+            try:
+                with tempfile.NamedTemporaryFile(
+                    dir=str(target.parent),
+                    prefix=f".{target.name}.",
+                    suffix=".tmp",
+                    delete=False,
+                ) as handle:
+                    tmp_zip = Path(handle.name)
+                with zipfile.ZipFile(tmp_zip, "w", zipfile.ZIP_DEFLATED) as zf:
+                    zf.write(snapshot, "study.sqlite3")
+                    zf.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
+                    if include_content:
+                        written: set[str] = set()
+                        for row in self.conn.execute(
+                            "SELECT id, audio_path FROM materials WHERE audio_path<>'' ORDER BY id"
+                        ):
+                            material_id = str(row["id"] or "").strip()
+                            audio = Path(row["audio_path"])
+                            if (
+                                not _is_safe_material_id(material_id)
+                                or not _is_safe_filename(audio.name)
+                                or not audio.is_file()
+                            ):
+                                continue
+                            arcname = f"content/{material_id}/{audio.name}"
+                            if arcname not in written:
+                                zf.write(audio, arcname)
+                                written.add(arcname)
+                os.replace(tmp_zip, target)
+                tmp_zip = None
+            finally:
+                if tmp_zip is not None:
+                    try:
+                        tmp_zip.unlink(missing_ok=True)
+                    except OSError:
+                        pass
         return target
 
     @staticmethod
     def inspect_backup(path: str | Path) -> dict[str, Any]:
         path = Path(path)
-        with zipfile.ZipFile(path) as zf:
+        with zipfile.ZipFile(path, "r") as zf:
             names = zf.namelist()
             if "study.sqlite3" not in names or "manifest.json" not in names:
                 raise ValueError("备份缺少 study.sqlite3 或 manifest.json。")
             manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
             with tempfile.TemporaryDirectory() as tmp:
-                zf.extract("study.sqlite3", tmp)
-                conn = sqlite3.connect(str(Path(tmp) / "study.sqlite3"))
+                staged_db = Path(tmp) / "study.sqlite3"
+                _copy_zip_member_to_file(zf, zf.getinfo("study.sqlite3"), staged_db)
+                conn = sqlite3.connect(str(staged_db))
                 try:
                     conn.execute("SELECT COUNT(*) FROM cards").fetchone()
                 finally:
@@ -1139,32 +1175,328 @@ class Database:
             return manifest
 
     @staticmethod
-    def restore_backup(path: str | Path, data_dir: str | Path) -> Path:
+    def restore_backup(
+        path: str | Path,
+        data_dir: str | Path,
+        *,
+        warnings: list[str] | None = None,
+    ) -> Path:
         """Restore into ``data_dir`` and return the restored database path.
 
         The caller must close its current database first. Existing files are
-        kept as ``*.before-restore`` before being replaced.
+        kept as ``*.before-restore`` before being replaced. Newly extracted
+        audio files are written to a unique per-restore subtree so an error
+        before or during the final database switch never overwrites audio
+        referenced by the existing database.
         """
         path = Path(path)
-        data_dir = Path(data_dir)
+        data_dir = Path(data_dir).expanduser().absolute()
         data_dir.mkdir(parents=True, exist_ok=True)
-        with zipfile.ZipFile(path) as zf:
-            names = zf.namelist()
-            if "study.sqlite3" not in names:
+        content_dir = data_dir / "content"
+        content_dir.mkdir(parents=True, exist_ok=True)
+
+        with zipfile.ZipFile(path, "r") as zf:
+            db_infos = [info for info in zf.infolist() if info.filename == "study.sqlite3" and not info.is_dir()]
+            if not db_infos:
                 raise ValueError("备份缺少 study.sqlite3。")
-            db_target = data_dir / "study.sqlite3"
-            if db_target.exists():
-                backup_name = db_target.with_suffix(f".before-restore-{_now()}.sqlite3")
-                shutil.copy2(db_target, backup_name)
+            db_info = db_infos[-1]
+
+            isolated_entries: dict[tuple[str, str], list[zipfile.ZipInfo]] = {}
+            flat_entries: dict[str, list[zipfile.ZipInfo]] = {}
+            for info in zf.infolist():
+                parsed = _parse_content_member(info)
+                if parsed is None:
+                    continue
+                kind, material_id, filename = parsed
+                if kind == "isolated" and material_id is not None:
+                    isolated_entries.setdefault((material_id, filename), []).append(info)
+                elif kind == "flat":
+                    flat_entries.setdefault(filename, []).append(info)
+
+            restore_root = content_dir / f"restored-{_now()}-{uuid.uuid4().hex[:8]}"
             with tempfile.TemporaryDirectory() as tmp:
-                zf.extract("study.sqlite3", tmp)
-                shutil.copy2(Path(tmp) / "study.sqlite3", db_target)
-            content_dir = data_dir / "content"
-            content_dir.mkdir(parents=True, exist_ok=True)
-            for name in names:
-                if name.startswith("content/") and name != "content/":
-                    zf.extract(name, data_dir)
+                tmp_root = Path(tmp)
+                staged_db = tmp_root / "study.sqlite3"
+                _copy_zip_member_to_file(zf, db_info, staged_db)
+
+                files_to_write: list[tuple[Path, Path]] = []
+                updates: list[tuple[str, str, str]] = []
+                issue_list: list[str] = []
+                conn = sqlite3.connect(str(staged_db))
+                conn.row_factory = sqlite3.Row
+                try:
+                    has_materials = conn.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='materials'"
+                    ).fetchone()
+                    if has_materials is not None:
+                        rows = conn.execute(
+                            "SELECT id, title, audio_path, content_json FROM materials ORDER BY id"
+                        ).fetchall()
+                        candidates: list[dict[str, Any]] = []
+                        flat_claimants: dict[str, list[dict[str, Any]]] = {}
+                        for row in rows:
+                            material_id = str(row["id"] or "").strip()
+                            if not _is_safe_material_id(material_id):
+                                continue
+                            raw_json = row["content_json"] or ""
+                            try:
+                                content_obj = json.loads(raw_json) if raw_json else {}
+                            except ValueError:
+                                content_obj = {}
+                            if not isinstance(content_obj, dict):
+                                content_obj = {}
+                            raw_audio_path = str(row["audio_path"] or "").strip() or str(
+                                content_obj.get("audio_path") or ""
+                            ).strip()
+                            if not raw_audio_path:
+                                continue
+                            raw_name = str(content_obj.get("audio_name") or "").strip()
+                            audio_name = raw_name if _is_safe_filename(raw_name) else _extract_basename(raw_audio_path)
+                            if not _is_safe_filename(audio_name):
+                                continue
+                            expected_hash = str(content_obj.get("audio_hash") or "").strip().lower()
+                            raw_bytes = content_obj.get("audio_bytes")
+                            expected_bytes = raw_bytes if type(raw_bytes) is int and raw_bytes > 0 else None
+                            item = {
+                                "id": material_id,
+                                "title": str(row["title"] or "").strip() or material_id,
+                                "audio_name": audio_name,
+                                "content_obj": content_obj,
+                                "expected_hash": expected_hash,
+                                "expected_bytes": expected_bytes,
+                            }
+                            candidates.append(item)
+                            if (material_id, audio_name) not in isolated_entries:
+                                flat_claimants.setdefault(audio_name, []).append(item)
+
+                        stage_idx = 0
+                        for item in candidates:
+                            material_id = item["id"]
+                            title = item["title"]
+                            audio_name = item["audio_name"]
+                            iso_list = isolated_entries.get((material_id, audio_name), [])
+                            chosen_info: zipfile.ZipInfo | None = None
+                            reason = ""
+                            if len(iso_list) == 1:
+                                chosen_info = iso_list[0]
+                            elif len(iso_list) > 1:
+                                reason = "备份中存在重复的隔离音频条目"
+                            else:
+                                flat_list = flat_entries.get(audio_name, [])
+                                claimants = flat_claimants.get(audio_name, [])
+                                if len(flat_list) == 0:
+                                    reason = "备份中缺失音频文件"
+                                elif len(flat_list) > 1:
+                                    reason = "旧版平铺备份中存在重复同名音频条目"
+                                elif len(claimants) > 1:
+                                    reason = "旧版平铺备份存在同名音频歧义"
+                                else:
+                                    chosen_info = flat_list[0]
+
+                            if chosen_info is not None:
+                                stage_idx += 1
+                                staged_audio = tmp_root / f"audio_{stage_idx}"
+                                actual_bytes, actual_sha = _copy_zip_member_to_file(zf, chosen_info, staged_audio)
+                                if item["expected_hash"] and actual_sha != item["expected_hash"]:
+                                    reason = "音频哈希与记录不一致"
+                                    chosen_info = None
+                                elif item["expected_bytes"] is not None and actual_bytes != item["expected_bytes"]:
+                                    reason = "音频大小与记录不一致"
+                                    chosen_info = None
+
+                            if chosen_info is None:
+                                issue_list.append(f"{title}（{audio_name}）：{reason}")
+                                content_obj = dict(item["content_obj"])
+                                content_obj["audio_path"] = ""
+                                content_obj.setdefault("audio_name", audio_name)
+                                updates.append(
+                                    (
+                                        "",
+                                        json.dumps(content_obj, ensure_ascii=False),
+                                        material_id,
+                                    )
+                                )
+                                continue
+
+                            canonical_target = content_dir / material_id / audio_name
+                            if (
+                                canonical_target.is_file()
+                                and not canonical_target.is_symlink()
+                                and _sha256_file(canonical_target) == actual_sha
+                            ):
+                                target_audio = canonical_target
+                            else:
+                                target_audio = restore_root / material_id / audio_name
+                                if not target_audio.resolve().is_relative_to(content_dir.resolve()):
+                                    issue_list.append(f"{title}（{audio_name}）：目标路径校验失败")
+                                    content_obj = dict(item["content_obj"])
+                                    content_obj["audio_path"] = ""
+                                    content_obj.setdefault("audio_name", audio_name)
+                                    updates.append(
+                                        (
+                                            "",
+                                            json.dumps(content_obj, ensure_ascii=False),
+                                            material_id,
+                                        )
+                                    )
+                                    continue
+                                files_to_write.append((staged_audio, target_audio))
+
+                            content_obj = dict(item["content_obj"])
+                            content_obj["audio_path"] = str(target_audio)
+                            content_obj.setdefault("audio_name", audio_name)
+                            updates.append(
+                                (
+                                    str(target_audio),
+                                    json.dumps(content_obj, ensure_ascii=False),
+                                    material_id,
+                                )
+                            )
+
+                        if updates:
+                            with conn:
+                                conn.executemany(
+                                    "UPDATE materials SET audio_path=?, content_json=? WHERE id=?",
+                                    updates,
+                                )
+                finally:
+                    conn.close()
+
+                created_restore_root = False
+                try:
+                    for staged_audio, target_audio in files_to_write:
+                        target_audio.parent.mkdir(parents=True, exist_ok=True)
+                        created_restore_root = True
+                        _atomic_copy_file(staged_audio, target_audio)
+
+                    db_target = data_dir / "study.sqlite3"
+                    if db_target.exists():
+                        _backup_existing_db(db_target, _before_restore_path(db_target))
+                    _atomic_copy_file(staged_db, db_target)
+                except BaseException:
+                    if created_restore_root:
+                        shutil.rmtree(restore_root, ignore_errors=True)
+                    raise
+
+                for sidecar in (
+                    data_dir / "study.sqlite3-wal",
+                    data_dir / "study.sqlite3-shm",
+                ):
+                    try:
+                        sidecar.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+
+                if warnings is not None:
+                    warnings.extend(issue_list)
         return db_path_if_exists(data_dir)
+
+
+BACKUP_CONTENT_LAYOUT = "by_material_id"
+_SAFE_FILENAME_RE = re.compile(r"[^/\\:\x00]+\Z")
+_SAFE_MATERIAL_ID_RE = re.compile(r"[A-Za-z0-9._-]{1,120}\Z")
+
+
+def _is_safe_filename(name: str) -> bool:
+    return bool(name) and name not in {".", ".."} and bool(_SAFE_FILENAME_RE.fullmatch(name))
+
+
+def _is_safe_material_id(material_id: str) -> bool:
+    return bool(material_id) and material_id not in {".", ".."} and bool(_SAFE_MATERIAL_ID_RE.fullmatch(material_id))
+
+
+def _extract_basename(raw_path: str) -> str:
+    text = str(raw_path or "").strip()
+    if not text:
+        return ""
+    if "\\" in text or PureWindowsPath(text).drive:
+        name = PureWindowsPath(text).name
+    else:
+        name = PurePosixPath(text).name
+    return name if _is_safe_filename(name) else ""
+
+
+def _parse_content_member(info: zipfile.ZipInfo) -> tuple[str, str | None, str] | None:
+    if info.is_dir():
+        return None
+    if stat.S_ISLNK(info.external_attr >> 16):
+        return None
+    raw = info.filename
+    if not raw or "\\" in raw or "\x00" in raw or raw.startswith("/"):
+        return None
+    parts = raw.split("/")
+    if parts[0] != "content" or any(part in {"", ".", ".."} for part in parts):
+        return None
+    if len(parts) == 3 and _is_safe_material_id(parts[1]) and _is_safe_filename(parts[2]):
+        return ("isolated", parts[1], parts[2])
+    if len(parts) == 2 and _is_safe_filename(parts[1]):
+        return ("flat", None, parts[1])
+    return None
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(256 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _copy_zip_member_to_file(zf: zipfile.ZipFile, info: zipfile.ZipInfo, dest: Path) -> tuple[int, str]:
+    digest = hashlib.sha256()
+    total = 0
+    with zf.open(info, "r") as src, dest.open("wb") as out:
+        for chunk in iter(lambda: src.read(256 * 1024), b""):
+            out.write(chunk)
+            digest.update(chunk)
+            total += len(chunk)
+    return total, digest.hexdigest()
+
+
+def _atomic_copy_file(src: Path, dest: Path) -> None:
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            dir=str(dest.parent),
+            prefix=f".{dest.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            tmp_path = Path(handle.name)
+        shutil.copy2(src, tmp_path)
+        os.replace(tmp_path, dest)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+def _before_restore_path(db_target: Path) -> Path:
+    stamp = _now()
+    candidate = db_target.with_suffix(f".before-restore-{stamp}.sqlite3")
+    counter = 1
+    while candidate.exists():
+        candidate = db_target.with_suffix(f".before-restore-{stamp}-{counter}.sqlite3")
+        counter += 1
+    return candidate
+
+
+def _backup_existing_db(db_target: Path, backup_name: Path) -> None:
+    try:
+        src = sqlite3.connect(str(db_target))
+        try:
+            dst = sqlite3.connect(str(backup_name))
+            try:
+                src.backup(dst)
+            finally:
+                dst.close()
+        finally:
+            src.close()
+    except sqlite3.Error:
+        shutil.copy2(db_target, backup_name)
 
 
 def db_path_if_exists(data_dir: Path) -> Path:

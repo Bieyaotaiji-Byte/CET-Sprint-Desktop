@@ -415,14 +415,32 @@ class MainWindow(QWidget):
                 page.refresh()
         return True
     def restore_backup(self, path: str) -> None:
+        warnings: list[str] = []
         try:
             self.db.close()
-            Database.restore_backup(path, self.data_dir)
+            Database.restore_backup(path, self.data_dir, warnings=warnings)
         except Exception as exc:  # noqa: BLE001
-            QMessageBox.critical(self, "恢复失败", f"恢复未完成：{exc}\n\n已保留原数据库与 .before-restore 快照。")
+            QMessageBox.critical(
+                self,
+                "恢复失败",
+                f"恢复未完成：{exc}\n\n已保留原数据库、现有音频文件与 .before-restore 快照（若已生成）。",
+            )
             self.db = Database(self.data_dir / "study.sqlite3")
             return
-        QMessageBox.information(self, "恢复完成", "备份已替换当前数据。应用将重新启动。")
+        if warnings:
+            detail = "\n".join(f"• {item}" for item in warnings[:8])
+            if len(warnings) > 8:
+                detail += f"\n……另有 {len(warnings) - 8} 项"
+            QMessageBox.warning(
+                self,
+                "恢复完成（部分音频未恢复）",
+                "数据库、进度、设置与草稿已恢复，但以下听力材料未找到唯一且可证实匹配的音频，"
+                "未绑定旧路径或猜测音频：\n\n"
+                f"{detail}\n\n"
+                "可重新导入对应听力包。应用将重新启动。",
+            )
+        else:
+            QMessageBox.information(self, "恢复完成", "备份已替换当前数据。应用将重新启动。")
         from PySide6.QtCore import QProcess
 
         QProcess.startDetached(sys.executable, sys.argv)
