@@ -3411,3 +3411,146 @@ def test_main_window_restore_shows_user_notice_for_ambiguous_legacy_and_keeps_au
     assert not panel_b.audio_error
     window_b.close()
     qtbot.wait(40)
+
+
+@pytest.mark.parametrize(
+    ("kind", "material_id", "draft_text"),
+    [
+        ("writing", "writing-failure-learning", "Fresh writing draft saved before close."),
+        ("translation", "translation-city-study", "Fresh translation draft saved before close."),
+    ],
+)
+def test_close_stops_writing_and_translation_timers_and_preserves_draft(
+    qtbot, tmp_path, monkeypatch, kind, material_id, draft_text
+):
+    import json
+    import sys
+    from PySide6.QtWidgets import QApplication
+    from cet_sprint.db import Database
+
+    app = QApplication.instance()
+    assert app is not None
+    prev_quit_on_close = app.quitOnLastWindowClosed()
+    unhandled: list[tuple[type[BaseException], BaseException]] = []
+
+    def _capture(exc_type, exc_value, _exc_tb):
+        unhandled.append((exc_type, exc_value))
+
+    monkeypatch.setattr(sys, "excepthook", _capture)
+
+    data_dir = tmp_path / f"close_{kind}_keep_loop"
+    window = MainWindow(data_dir)
+    qtbot.addWidget(window)
+    window.show()
+    qtbot.wait(60)
+
+    window.open_material(kind, material_id, mode="assisted")
+    qtbot.wait(40)
+    panel = window.pages["practice"].panels[kind]
+    assert panel._save_timer.isActive()
+    assert panel._timer.isActive()
+
+    # Shorten real QTimer intervals so CI verifies live event-loop teardown without 4s fixed waits.
+    panel._save_timer.setInterval(40)
+    panel._save_timer.start()
+    panel._timer.setInterval(30)
+    panel._timer.start()
+
+    panel.editor.setFocus()
+    qtbot.keyClicks(panel.editor, draft_text)
+    qtbot.wait(10)
+    assert panel.editor.toPlainText() == draft_text
+
+    app.setQuitOnLastWindowClosed(False)
+    try:
+        window.close()
+        qtbot.wait(140)
+    finally:
+        app.setQuitOnLastWindowClosed(prev_quit_on_close)
+
+    assert not panel._save_timer.isActive()
+    assert not panel._timer.isActive()
+    assert panel.session is None
+    assert unhandled == []
+
+    # Reopen both DB and UI to verify the latest draft was persisted before close.
+    db = Database(data_dir / "study.sqlite3")
+    try:
+        attempt = db.unfinished_attempt(material_id)
+        assert attempt is not None
+        assert json.loads(attempt["draft_json"])["text"] == draft_text
+    finally:
+        db.close()
+
+    reopened = MainWindow(data_dir)
+    qtbot.addWidget(reopened)
+    reopened.show()
+    qtbot.wait(60)
+    reopened.open_material(kind, material_id, mode="assisted")
+    qtbot.wait(40)
+    reopened_panel = reopened.pages["practice"].panels[kind]
+    assert reopened_panel.editor.toPlainText() == draft_text
+    reopened.close()
+    qtbot.wait(40)
+
+
+def test_normal_close_preserves_writing_and_translation_drafts_without_errors(
+    qtbot, tmp_path, monkeypatch
+):
+    import json
+    import sys
+    from PySide6.QtWidgets import QApplication
+    from cet_sprint.db import Database
+
+    app = QApplication.instance()
+    assert app is not None
+    prev_quit_on_close = app.quitOnLastWindowClosed()
+    unhandled: list[tuple[type[BaseException], BaseException]] = []
+    monkeypatch.setattr(sys, "excepthook", lambda t, v, _tb: unhandled.append((t, v)))
+
+    for kind, material_id, draft_text in (
+        ("writing", "writing-failure-learning", "Normal close writing draft."),
+        ("translation", "translation-city-study", "Normal close translation draft."),
+    ):
+        data_dir = tmp_path / f"normal_close_{kind}"
+        window = MainWindow(data_dir)
+        qtbot.addWidget(window)
+        window.show()
+        qtbot.wait(60)
+
+        window.open_material(kind, material_id, mode="assisted")
+        qtbot.wait(40)
+        panel = window.pages["practice"].panels[kind]
+        panel.editor.setFocus()
+        qtbot.keyClicks(panel.editor, draft_text)
+        qtbot.wait(10)
+
+        app.setQuitOnLastWindowClosed(True)
+        try:
+            window.close()
+            qtbot.wait(60)
+        finally:
+            app.setQuitOnLastWindowClosed(prev_quit_on_close)
+
+        assert not panel._save_timer.isActive()
+        assert not panel._timer.isActive()
+        assert panel.session is None
+        assert unhandled == []
+
+        db = Database(data_dir / "study.sqlite3")
+        try:
+            attempt = db.unfinished_attempt(material_id)
+            assert attempt is not None
+            assert json.loads(attempt["draft_json"])["text"] == draft_text
+        finally:
+            db.close()
+
+        reopened = MainWindow(data_dir)
+        qtbot.addWidget(reopened)
+        reopened.show()
+        qtbot.wait(60)
+        reopened.open_material(kind, material_id, mode="assisted")
+        qtbot.wait(40)
+        assert reopened.pages["practice"].panels[kind].editor.toPlainText() == draft_text
+        reopened.close()
+        qtbot.wait(40)

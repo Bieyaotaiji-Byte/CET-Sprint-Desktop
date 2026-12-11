@@ -451,15 +451,15 @@ class MainWindow(QWidget):
         practice = self.pages["practice"]
         listening = practice.panels["listening"]
         reading = practice.panels["reading"]
+        writing = practice.panels["writing"]
+        translation = practice.panels["translation"]
         try:
             if reading.material:
                 reading._save_progress()
             if listening.session:
                 listening._save()
-            writing = practice.panels["writing"]
             if writing.session:
                 writing._save()
-            translation = practice.panels["translation"]
             if translation.session:
                 translation._save()
         finally:
@@ -471,5 +471,13 @@ class MainWindow(QWidget):
                     # Late media notifications must not access a closed database.
                     listening.reset_session()
                 finally:
-                    self.db.close()
+                    try:
+                        # Stop writing autosave and elapsed timers before closing SQLite.
+                        writing.reset_session()
+                    finally:
+                        try:
+                            # Stop translation autosave and elapsed timers before closing SQLite.
+                            translation.reset_session()
+                        finally:
+                            self.db.close()
         super().closeEvent(event)
